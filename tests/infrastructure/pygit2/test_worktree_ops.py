@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -27,6 +29,26 @@ def fresh_repo(tmp_path):
     tree = repo.index.write_tree()
     repo.create_commit("refs/heads/master", sig, sig, "init", tree, [])
     return p
+
+
+@pytest.fixture
+def unreadable():
+    """chmod a path to 000 for the test, restoring it after so tmp_path cleans up."""
+    restored: list[tuple[Path, int]] = []
+
+    def _make(path: Path) -> None:
+        restored.append((path, path.stat().st_mode))
+        path.chmod(0)
+
+    yield _make
+    for path, mode in reversed(restored):
+        path.chmod(mode)
+
+
+_needs_permission_bits = pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 does not deny access on Windows or to root",
+)
 
 
 def test_list_worktrees_returns_just_main_when_no_extra(fresh_repo):
@@ -90,6 +112,117 @@ def test_list_worktrees_from_a_linked_worktree_names_the_real_main(fresh_repo, l
     main = next(wt for wt in from_linked if wt.is_main)
     assert Path(main.path) == fresh_repo.resolve()
     assert main.branch == "master"
+
+
+def test_a_linked_worktree_with_a_checkout_here_is_not_missing(fresh_repo, linked_worktree):
+    wts = Pygit2Repository(str(fresh_repo)).list_worktrees()
+
+    assert all(wt.is_missing is False for wt in wts)
+
+
+def test_a_worktree_whose_folder_is_gone_is_missing_and_keeps_its_branch(
+    fresh_repo, linked_worktree
+):
+    """A worktree registered from another machine or container, or whose folder
+    was deleted, has no checkout here. It used to be listed as detached with an
+    empty HEAD, since HEAD was read through the checkout: the row said
+    "(detached)" for a worktree holding a branch, and the branch counted as free
+    for a checkout here, which git would then refuse."""
+    shutil.rmtree(linked_worktree)
+    expected_sha = str(pygit2.Repository(str(fresh_repo)).references["refs/heads/feat"].target)
+
+    wts = Pygit2Repository(str(fresh_repo)).list_worktrees()
+
+    feat = next(wt for wt in wts if not wt.is_main)
+    assert feat.is_missing is True
+    assert feat.branch == "feat"
+    assert feat.head_sha == expected_sha
+
+
+def test_a_missing_worktree_with_a_detached_head_reports_its_sha(fresh_repo, linked_worktree):
+    subprocess.run(
+        ["git", "-C", str(linked_worktree), "checkout", "--detach"],
+        check=True,
+        capture_output=True,
+    )
+    sha = str(pygit2.Repository(str(fresh_repo)).head.target)
+    shutil.rmtree(linked_worktree)
+
+    wts = Pygit2Repository(str(fresh_repo)).list_worktrees()
+
+    feat = next(wt for wt in wts if not wt.is_main)
+    assert feat.is_missing is True
+    assert feat.branch is None
+    assert feat.head_sha == sha
+
+
+def test_a_worktree_pygit2_will_not_open_still_reports_its_branch(fresh_repo, linked_worktree):
+    """A checkout that is here but will not open — a folder another user owns,
+    which libgit2 refuses without a safe.directory entry, or as here a .git
+    file pointing nowhere — is not missing, and its branch is still read from
+    the admin dir rather than shown detached."""
+    git_file = linked_worktree / ".git"
+    git_file.unlink()  # git marks it hidden on Windows, where a hidden file cannot be overwritten
+    git_file.write_text("gitdir: /nowhere\n")
+
+    wts = Pygit2Repository(str(fresh_repo)).list_worktrees()
+
+    feat = next(wt for wt in wts if not wt.is_main)
+    assert feat.is_missing is False
+    assert feat.branch == "feat"
+    assert feat.head_sha != ""
+
+
+@_needs_permission_bits
+def test_a_worktree_whose_git_file_cannot_be_read_still_reports_its_branch(
+    fresh_repo, linked_worktree, unreadable
+):
+    """pygit2 raises OSError, not GitError, for a checkout it cannot read; that
+    used to escape list_worktrees and take every worktree off the list."""
+    unreadable(linked_worktree / ".git")
+
+    wts = Pygit2Repository(str(fresh_repo)).list_worktrees()
+
+    feat = next(wt for wt in wts if not wt.is_main)
+    assert feat.is_missing is False
+    assert feat.branch == "feat"
+
+
+@_needs_permission_bits
+def test_a_worktree_under_a_folder_this_user_cannot_enter_is_still_listed(
+    fresh_repo, tmp_path, unreadable
+):
+    """A worktree under another user's home cannot even be stat-ed. It counts
+    as present, not missing, and its branch comes from the admin dir."""
+    repo = pygit2.Repository(str(fresh_repo))
+    repo.references.create("refs/heads/feat", repo.head.target)
+    closed_folder = tmp_path / "other-user"
+    subprocess.run(
+        ["git", "-C", str(fresh_repo), "worktree", "add", str(closed_folder / "wt"), "feat"],
+        check=True,
+        capture_output=True,
+    )
+    unreadable(closed_folder)
+
+    wts = Pygit2Repository(str(fresh_repo)).list_worktrees()
+
+    feat = next(wt for wt in wts if not wt.is_main)
+    assert feat.is_missing is False
+    assert feat.branch == "feat"
+
+
+def test_a_missing_worktree_still_reports_its_lock(fresh_repo, linked_worktree):
+    """The lock sentinel lives in the admin dir, which is here even when the
+    checkout is not — as with a lock a Claude session took in a container."""
+    Pygit2Repository(str(fresh_repo)).lock_worktree(str(linked_worktree), reason="in a container")
+    shutil.rmtree(linked_worktree)
+
+    wts = Pygit2Repository(str(fresh_repo)).list_worktrees()
+
+    feat = next(wt for wt in wts if not wt.is_main)
+    assert feat.is_missing is True
+    assert feat.is_locked is True
+    assert feat.lock_reason == "in a container"
 
 
 def test_lock_state_is_read_from_a_linked_worktree_session(fresh_repo, linked_worktree):

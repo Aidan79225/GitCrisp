@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
@@ -11,6 +12,13 @@ import pygit2
 from git_gui.domain.entities import Worktree
 
 logger = logging.getLogger(__name__)
+
+
+# What reading a worktree's HEAD can raise and still leave the rest of the list
+# standing: pygit2 raises OSError for a checkout it cannot read (a .git file
+# without permission) and ValueError for a ref name it will not parse, beside
+# GitError; the admin dir's HEAD raises OSError from the read itself.
+_HEAD_READ_ERRORS = (OSError, ValueError, pygit2.GitError)
 
 
 def _read_head_branch(workdir: str) -> tuple[str | None, str]:
@@ -27,6 +35,22 @@ def _read_head_branch(workdir: str) -> tuple[str | None, str]:
     if repo.head_is_detached:
         return None, str(head.target)
     return head.shorthand, str(head.target)
+
+
+def _nothing_is_at(path: str) -> bool:
+    """Whether *path* is known to hold no folder.
+
+    A path that cannot be looked at — under a folder this user may not enter,
+    as another user's home is — is not known to be empty, so it counts as
+    present and reading its HEAD decides what to show. Raising here would
+    take every worktree off the list for the one that cannot be seen.
+    """
+    try:
+        return not stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
 
 
 def _read_lock_reason(lock_file: Path) -> str | None:
@@ -83,11 +107,12 @@ class WorktreeOps:
             except Exception as e:
                 logger.warning("Failed to look up worktree %r: %s", name, e)
                 continue
-            try:
-                wt_branch, wt_sha = _read_head_branch(wt.path)
-            except Exception as e:
-                logger.warning("Failed to read HEAD for worktree %r: %s", name, e)
-                wt_branch, wt_sha = None, ""
+            is_missing = _nothing_is_at(wt.path)
+            wt_branch, wt_sha = (
+                self._read_admin_head_or_detached(name)
+                if is_missing
+                else self._read_checkout_head_or_admin(name, wt.path)
+            )
             lock_file = self._lock_file(name)
             is_locked = lock_file.exists()
             result.append(
@@ -99,6 +124,7 @@ class WorktreeOps:
                     lock_reason=_read_lock_reason(lock_file) if is_locked else None,
                     is_bare=False,
                     is_main=False,
+                    is_missing=is_missing,
                 )
             )
         return result
@@ -202,9 +228,51 @@ class WorktreeOps:
                 lock_file.write_bytes(reason)
             raise
 
+    def _read_checkout_head_or_admin(self, name: str, path: str) -> tuple[str | None, str]:
+        """(branch_name_or_None, head_sha) of linked worktree *name*, checked out at *path*.
+
+        HEAD is read through the checkout, where pygit2 opens a worktree. One
+        pygit2 refuses to open, a folder another user owns say, is read from
+        the admin dir instead, like a worktree with no checkout here.
+        """
+        try:
+            return _read_head_branch(path)
+        except _HEAD_READ_ERRORS as e:
+            logger.warning("Failed to open worktree %r to read its HEAD: %s", name, e)
+            return self._read_admin_head_or_detached(name)
+
+    def _read_admin_head_or_detached(self, name: str) -> tuple[str | None, str]:
+        """(branch_name_or_None, head_sha) from git's copy of HEAD in the admin dir.
+
+        That copy is here even when the checkout is not, so the branch the
+        worktree holds is still known: it shows on the row, and stays out of
+        reach for a checkout here. Only when it cannot be read either is the
+        worktree listed as detached.
+        """
+        try:
+            return self._read_admin_head(name)
+        except _HEAD_READ_ERRORS as e:
+            logger.warning("Failed to read HEAD for worktree %r: %s", name, e)
+            return None, ""
+
+    def _read_admin_head(self, name: str) -> tuple[str | None, str]:
+        head_file = self._admin_dir(name) / "HEAD"
+        head = head_file.read_text(encoding="utf-8", errors="replace").strip()
+        if not head.startswith("ref: "):
+            return None, head
+        ref_name = head.removeprefix("ref: ")
+        ref = self._repo.references.get(ref_name)
+        sha = str(ref.resolve().target) if ref is not None else ""
+        return ref_name.removeprefix("refs/heads/"), sha
+
     def _lock_file(self, name: str) -> Path:
         """pygit2's Worktree has no lock API, so locks are git's sentinel file."""
-        return self._common_dir() / "worktrees" / name / "locked"
+        return self._admin_dir(name) / "locked"
+
+    def _admin_dir(self, name: str) -> Path:
+        """Where git keeps what it knows of linked worktree *name*: its HEAD,
+        its lock sentinel, the path of its checkout."""
+        return self._common_dir() / "worktrees" / name
 
     def _base_commit(self, base: str) -> pygit2.Commit:
         # The dialog offers local branch names, and revparse's DWIM order

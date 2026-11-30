@@ -65,3 +65,16 @@ def test_worktree_is_frozen():
     )
     with pytest.raises(dataclasses.FrozenInstanceError):
         wt.branch = "other"  # type: ignore[misc]
+
+
+def test_worktree_is_present_unless_said_otherwise():
+    wt = Worktree(
+        path="/tmp/r",
+        branch="main",
+        head_sha="abc",
+        is_locked=False,
+        lock_reason=None,
+        is_bare=False,
+        is_main=False,
+    )
+    assert wt.is_missing is False

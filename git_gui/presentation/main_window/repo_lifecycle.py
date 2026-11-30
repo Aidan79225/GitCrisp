@@ -53,6 +53,13 @@ class _RepoRequest:
     attempt: object = field(default_factory=object, compare=False, repr=False)
 
 
+def _missing_worktree_message(path: str, error: str) -> str:
+    return (
+        f"Cannot open {path}: this worktree is not on this machine. It was added "
+        f"from another machine or container, or its folder has been deleted. ({error})"
+    )
+
+
 def _replaces_a_closed_repo(request: _RepoRequest) -> bool:
     return request.reason is _SwitchReason.REPLACE or request.fallback is not None
 
@@ -289,8 +296,12 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
             self._repo_store.set_active(request.path)
 
     def _on_repo_failed(self, opened: _RepoRequest, error: str) -> None:
+        # A folder deleted since the repo load is the usual way a worktree goes
+        # missing, and nothing lists between the load and the click: list now,
+        # so the failure is worded from what is there and the row redrawn.
+        self._load_worktrees_for_active_repo()
         self._log_panel.expand()
-        self._log_panel.log_error(f"Cannot open {opened.path}: {error}")
+        self._log_panel.log_error(self._open_failure_message(opened.path, error))
         request = self._request_answered_by(opened)
         if request is None:
             return  # superseded: the user has asked for something else since
@@ -307,6 +318,13 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
             # this request. Left pending, the failed request would be what
             # Ctrl+W hands over to, and it never lands.
             self._stop_waiting_for_request()
+
+    def _open_failure_message(self, path: str, error: str) -> str:
+        """Why *path* did not open: the reason, for a worktree the latest listing
+        found no checkout for here, ahead of pygit2's words; otherwise those alone."""
+        if path in self._missing_worktree_paths:
+            return _missing_worktree_message(path, error)
+        return f"Cannot open {path}: {error}"
 
     def _stop_waiting_for_request(self) -> None:
         """Count nothing as on its way: the repo on screen is the latest request."""
@@ -326,7 +344,7 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
         self._queries = None
         self._commands = None
         self._repo_path = None
-        self._worktree_paths_by_branch = {}
+        self._remember_worktrees([])
         self._sidebar.set_repo_path(None)
         self._sidebar.set_buses(None, None)
         self._sidebar.set_worktree_branches(set())
@@ -460,18 +478,38 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
     def _load_worktrees_for_active_repo(self) -> None:
         if self._queries is None or self._repo_path is None:
             return
-        self._refresh_worktrees_dialog()
         try:
-            wts = self._queries.list_worktrees.execute()
+            wts = self._list_worktrees()
         except Exception as e:
             self._report_worktree_error(f"Failed to list worktrees: {e}")
             wts = []
+        self._refresh_worktrees_dialog(wts)
         self._repo_list.set_active_worktrees(wts, owner_path=self._worktree_group_owner(wts))
         self._repo_list.reload()
-        wt_branches = {wt.branch for wt in wts if wt.branch and not wt.is_main}
-        wt_paths = {wt.branch: str(wt.path) for wt in wts if wt.branch and not wt.is_main}
-        self._sidebar.set_worktree_branches(wt_branches)
-        self._worktree_paths_by_branch = wt_paths
+        self._sidebar.set_worktree_branches(
+            {wt.branch for wt in wts if wt.branch and not wt.is_main}
+        )
+
+    def _list_worktrees(self) -> list[Worktree]:
+        """The worktrees as git lists them now, remembered as the window's latest word.
+
+        Every listing goes through here, the dialogs' included: what a dialog
+        shows or offers to switch to, which branch a checkout is steered to,
+        and what a failed open is explained as all come from one snapshot.
+        """
+        try:
+            wts = self._queries.list_worktrees.execute()
+        except Exception:
+            # Nothing is known now; what the last repo had must not stand in.
+            self._remember_worktrees([])
+            raise
+        self._remember_worktrees(wts)
+        return wts
+
+    def _remember_worktrees(self, worktrees: list[Worktree]) -> None:
+        linked = [wt for wt in worktrees if not wt.is_main]
+        self._worktree_paths_by_branch = {wt.branch: str(wt.path) for wt in linked if wt.branch}
+        self._missing_worktree_paths = {str(wt.path) for wt in linked if wt.is_missing}
 
     def _worktree_group_owner(self, worktrees: list[Worktree]) -> str | None:
         """The open row the worktree group hangs under, spelled as the store has it.
@@ -528,7 +566,7 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
         # already checked out as free, or offer nothing at all.
         try:
             branches = [b.name for b in self._queries.get_branches.execute() if not b.is_remote]
-            worktrees = self._queries.list_worktrees.execute()
+            worktrees = self._list_worktrees()
         except Exception as e:
             self._report_worktree_error(f"Cannot add a worktree: {e}")
             return
@@ -555,7 +593,7 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
         from git_gui.presentation.dialogs.worktrees_dialog import WorktreesDialog
 
         try:
-            wts = self._queries.list_worktrees.execute()
+            wts = self._list_worktrees()
         except Exception as e:
             self._report_worktree_error(f"Failed to list worktrees: {e}")
             return
@@ -573,19 +611,14 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
         finally:
             self._worktrees_dialog = None
 
-    def _refresh_worktrees_dialog(self) -> None:
+    def _refresh_worktrees_dialog(self, worktrees: list[Worktree]) -> None:
         """Give the open Worktrees dialog the list as it is now.
 
         Its actions finish on background threads after it has emitted them,
         so without this its table keeps showing the state from before them.
         """
-        dlg = self._worktrees_dialog
-        if dlg is None:
-            return
-        try:
-            dlg.set_worktrees(self._queries.list_worktrees.execute())
-        except Exception as e:
-            self._report_worktree_error(f"Failed to list worktrees: {e}")
+        if self._worktrees_dialog is not None:
+            self._worktrees_dialog.set_worktrees(worktrees)
 
     def _run_worktree_op(
         self,
