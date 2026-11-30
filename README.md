@@ -24,6 +24,7 @@ Every feature below is one of three things:
 
 ### Commit Graph & History
 - Lane-based visual graph with topological + time sort
+- A history with more lanes than fit scrolls sideways under the list's own scrollbar, **as a whole row**: every lane is drawn in full and each commit's message moves with it. Selecting a commit scrolls to its node and the start of its message
 - Lazy pagination — automatically expands the loaded range to reach distant branches
 - **Inline search** (Ctrl+F) — search commit messages, authors, hashes, and dates across the full history
 - **Blame** — right-click any file → *Blame this file* opens blame **in the commit list's column, beside the diff pane**. Click a line and the diff pane shows that commit straight away, so reading a line and reading the change that explains it is one glance rather than a window switch. Attribution is written once per run of lines from the same commit, each commit gets a stable colour from the graph's lane palette, and hovering the gutter shows the full sha, author, date, and commit subject. Right-click the gutter for *Blame before &lt;sha&gt;* to walk back through a file's history, with Back to return; ✕ or Esc gives the column back to the commit list. Blaming from a commit's file list blames *that* revision, not HEAD.

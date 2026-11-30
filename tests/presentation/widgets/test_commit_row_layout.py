@@ -1,13 +1,15 @@
-"""How wide a commit row's info is: what the list's viewport leaves, not what the cell holds.
+"""How a commit row lays its info out: how wide it is, and where it starts.
 
-A cell wider than the list is what a graph that scrolls sideways has. The
-info must be laid out against the part of the row the user can see, or a
-row's date and sha would sit past the edge of the list.
+The info is as wide as the list's viewport leaves it, not as wide as the cell:
+a cell wider than the list is what a graph with more lanes than fit has, and
+must not push a row's date and sha past the edge of the list. It starts right
+after that row's own lanes, which are always drawn in full.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRect
+import pytest
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QFont, QFontMetrics, QImage, QPainter, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QHeaderView, QStyleOptionViewItem, QTableView
 
@@ -19,11 +21,13 @@ from git_gui.presentation.widgets.commit_row_delegate import (
     CommitRowDelegate,
     readable_info_width,
     row_info_width,
+    row_width,
 )
-from git_gui.presentation.widgets.graph_lane_painter import row_graph_width
+from git_gui.presentation.widgets.graph_lane_painter import LANE_W, row_graph_width
 
 NARROW = LaneData(lane=0, color_idx=0, n_lanes=1)
 WIDE = LaneData(lane=0, color_idx=0, n_lanes=20, lines=[(19, 19, 1)])
+BARE_ROW_W = 40 * LANE_W  # room for every lane of the wide row and its info
 MANY_BADGES = [f"feature/some-long-branch-name-{n}" for n in range(12)]
 
 
@@ -57,6 +61,19 @@ def test_the_info_fills_what_the_viewport_leaves_right_of_the_lanes():
 
 def test_the_info_keeps_its_minimum_when_the_lanes_leave_it_less():
     assert row_info_width(800, indent=700) == MIN_INFO_WIDTH
+
+
+def test_a_row_is_as_wide_as_the_viewport_when_its_info_fills_it():
+    assert row_width(800, indent=100) == 800
+
+
+def test_a_row_is_wider_than_the_viewport_only_by_the_minimum_its_lanes_squeezed():
+    assert row_width(800, indent=700) == 700 + CELL_PAD * 2 + MIN_INFO_WIDTH
+
+
+@pytest.mark.parametrize("indent", [0, 20, 200, 700, 2000])
+def test_a_row_is_never_narrower_than_the_viewport(indent):
+    assert row_width(800, indent) >= 800
 
 
 # ── The delegate asked directly: the cell is all it knows ───────────────────
@@ -93,13 +110,38 @@ def _bare_height(info: CommitInfo, width: int) -> int:
     return CommitRowDelegate().sizeHint(_bare_option(width), model.index(0, 0)).height()
 
 
-def _bare_author_width(lane_data: LaneData, width: int) -> int:
+def _painted_bare(lane_data: LaneData | None, width: int) -> tuple[QImage, dict[str, QRect]]:
     model = _model_of(lane_data, _info())
     image = QImage(width, 200, QImage.Format_ARGB32)
+    image.fill(Qt.transparent)
     painter = _TextRecorder(image)
     CommitRowDelegate().paint(painter, _bare_option(width), model.index(0, 0))
     painter.end()
-    return painter.rects["Alice"].width()
+    return image, painter.rects
+
+
+def _bare_author_width(lane_data: LaneData, width: int) -> int:
+    return _painted_bare(lane_data, width)[1]["Alice"].width()
+
+
+@pytest.mark.parametrize("lane_data", [NARROW, WIDE])
+def test_the_info_starts_where_the_rows_own_lanes_end(lane_data):
+    _image, texts = _painted_bare(lane_data, BARE_ROW_W)
+
+    assert texts["Alice"].left() == row_graph_width(lane_data) + CELL_PAD
+
+
+def test_every_lane_of_a_wide_row_is_painted_none_cut_off():
+    image, _texts = _painted_bare(WIDE, BARE_ROW_W)
+
+    last_lane_x = 19 * LANE_W + LANE_W // 2
+    assert image.pixelColor(last_lane_x, 1).alpha() > 0
+
+
+def test_a_row_with_no_lane_data_has_no_graph_column():
+    _image, texts = _painted_bare(None, BARE_ROW_W)
+
+    assert texts["Alice"].left() == CELL_PAD
 
 
 def test_a_bare_cell_lays_the_info_out_against_its_own_width():

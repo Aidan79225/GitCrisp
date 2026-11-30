@@ -7,9 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 
-from PySide6.QtCore import QItemSelectionModel, QModelIndex, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QItemSelectionModel, QModelIndex, QObject, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QHBoxLayout,
     QHeaderView,
@@ -17,7 +18,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
-    QScrollBar,
     QSizePolicy,
     QTableView,
     QVBoxLayout,
@@ -37,12 +37,13 @@ from git_gui.presentation.bus import CommandBus, QueryBus
 from git_gui.presentation.models.graph_model import INFO_ROLE, LANE_ROLE, OID_ROLE, GraphModel
 from git_gui.presentation.theme import ColorRole, connect_widget, get_theme_manager
 from git_gui.presentation.widgets.background import delete_when_done, worker_signals
-from git_gui.presentation.widgets.commit_row_delegate import CommitRowDelegate
-from git_gui.presentation.widgets.graph_lane_painter import (
-    LANE_W,
-    graph_column_width,
-    graph_width,
+from git_gui.presentation.widgets.commit_row_delegate import (
+    CELL_PAD,
+    CommitRowDelegate,
+    readable_info_width,
+    row_width,
 )
+from git_gui.presentation.widgets.graph_lane_painter import LANE_W, graph_width
 from git_gui.presentation.widgets.remote_branch_split import (
     REMOTES_UNKNOWN,
     listed_remotes,
@@ -52,56 +53,146 @@ from git_gui.resources import get_resource_path
 
 PAGE_SIZE = 50
 MAX_RELOAD_LIMIT = 2000  # cap doubling retry to avoid unbounded loads
-_WHEEL_LANES_PER_NOTCH = 3  # lanes a sideways wheel notch scrolls the graph by
-_WHEEL_NOTCH = 120  # Qt's angle delta for one notch of a wheel
 
 
 class _GraphTableView(QTableView):
-    """QTableView with full-row hover highlight, and a signal for sideways gestures.
+    """QTableView with full-row hover highlight and whole-row sideways scrolling.
 
-    The view has no horizontal scrollbar of its own (its one column always fits),
-    so a sideways wheel, or the wheel with Shift held, would scroll nothing. They
-    are handed to whoever scrolls the lane graph instead.
+    Its one column is as wide as the widest row needs, so a history with more
+    lanes than fit scrolls sideways under the view's own scrollbar, lanes and
+    commit info together.
     """
-
-    graph_scroll_requested = Signal(
-        int
-    )  # the wheel's angle delta; 120 is one notch, left is positive
-    resized = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMouseTracking(True)
         self._hover_row = -1
-        # Whether there is a graph to scroll; off, every wheel event is the list's.
-        self.graph_scrollable = False
+        self._widest_lane_span = 0
+        self._reveal_when_shown: tuple[int, int] | None = None
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.horizontalScrollBar().setSingleStep(LANE_W)  # a wheel notch is three of these
 
     def resizeEvent(self, event):
+        bar = self.horizontalScrollBar()
+        position = bar.value()
         super().resizeEvent(event)
-        self.resized.emit()
+        self._fit_column()
+        # Qt works out the sideways range against the old column while the viewport is
+        # already wider, and clamps the position the user scrolled to down to 0. The range
+        # is brought up to the new column here and the position put back, clamped by it.
+        self._bring_range_up_to_date()
+        bar.setValue(position)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        pending, self._reveal_when_shown = self._reveal_when_shown, None
+        if pending is not None:
+            self.reveal_row(*pending)
+
+    def _bring_range_up_to_date(self) -> None:
+        """Have the sideways range follow the column now, not on a later turn of the loop.
+
+        Only when it is behind: working the range out lays the whole table out again.
+        """
+        wanted = max(self.columnWidth(0) - self.viewport().width(), 0)
+        if self.horizontalScrollBar().maximum() != wanted:
+            self.updateGeometries()
+
+    def fit_rows(self, widest_lane_span: int) -> None:
+        """Make room for rows whose widest graph spans `widest_lane_span` lanes."""
+        self._widest_lane_span = widest_lane_span
+        self._fit_column()
+
+    def _fit_column(self) -> None:
+        """Make the column as wide as the list, or as the widest row if that is more.
+
+        Rows are laid out against the list's width (see `row_width`), so the
+        column only outgrows the list for a history with lanes to spare.
+        """
+        viewport_w = self.viewport().width()
+        widest = self._widest_lane_span
+        needed = row_width(viewport_w, graph_width(widest)) if widest else 0
+        width = max(viewport_w, needed)
+        if self.columnWidth(0) != width:
+            self.setColumnWidth(0, width)
+
+    def scrollTo(self, index, hint=QAbstractItemView.EnsureVisible):
+        """Scroll to `index` vertically only.
+
+        Qt snaps a column wider than the viewport to its left edge (or centres
+        it) on every scrollTo: arrow keys, selecting, jumping to a commit and
+        restoring the position after a reload. The sideways position is the
+        user's and stays where it was.
+        """
+        bar = self.horizontalScrollBar()
+        x = bar.value()
+        super().scrollTo(index, hint)
+        bar.setValue(x)
+
+    def reveal_row(self, lane: int, span: int) -> None:
+        """Scroll sideways, if need be, to the node on `lane` and the start of its row's info.
+
+        The node alone is not enough: the info follows the row's own `span` lanes,
+        and a viewport of nothing but lane lines shows nothing of the commit that
+        was picked. When the node and the start of the info cannot both fit, the
+        info wins and the node scrolls out of view.
+        """
+        if not self.isVisible():
+            self._reveal_when_shown = (lane, span)  # its viewport is not laid out yet
+            return
+        self._bring_range_up_to_date()
+        bar = self.horizontalScrollBar()
+        view_w = self.viewport().width()
+        right = graph_width(span) + CELL_PAD + readable_info_width(view_w)
+        node = lane * LANE_W + LANE_W // 2
+        left = max(node - LANE_W, right - view_w)  # a lane of room beside the node
+        if left < bar.value():
+            bar.setValue(left)
+        elif right > bar.value() + view_w:
+            bar.setValue(right - view_w)
 
     def wheelEvent(self, event):
-        sideways = self._sideways_delta(event)
-        if sideways and self.graph_scrollable:
-            self.graph_scroll_requested.emit(sideways)
-            event.accept()
+        axis_event = self._single_axis(event)
+        if axis_event is None:
+            super().wheelEvent(event)
             return
-        super().wheelEvent(event)
+        super().wheelEvent(axis_event)
+        event.accept()
 
-    @staticmethod
-    def _sideways_delta(event) -> int:
-        """The wheel's sideways travel, or 0 when the event is for scrolling the list.
+    def _single_axis(self, event: QWheelEvent) -> QWheelEvent | None:
+        """The wheel event cut down to the one axis it is for, or None to leave it be.
 
-        A touchpad swipe that is mostly vertical still carries a little x, so x
-        only counts when it is the larger part. Shift turns a vertical wheel
-        sideways.
+        A touchpad swipe that is mostly vertical still carries a little x, which
+        would nudge the list sideways; only the larger axis counts. Shift turns
+        a vertical wheel sideways, as a mouse without a sideways wheel needs.
         """
-        delta = event.angleDelta()
-        if abs(delta.x()) > abs(delta.y()):
-            return delta.x()
-        if delta.x() == 0 and event.modifiers() & Qt.ShiftModifier:
-            return delta.y()
-        return 0
+        angle, pixel = event.angleDelta(), event.pixelDelta()
+        modifiers = event.modifiers()
+        lead = angle if not angle.isNull() else pixel
+        if lead.x() == 0 and modifiers & Qt.ShiftModifier and self.horizontalScrollBar().maximum():
+            angle, pixel = QPoint(angle.y(), 0), QPoint(pixel.y(), 0)
+            sideways = True
+        elif abs(lead.x()) > abs(lead.y()):
+            angle, pixel = QPoint(angle.x(), 0), QPoint(pixel.x(), 0)
+            sideways = True
+        elif lead.x() != 0:
+            angle, pixel = QPoint(0, angle.y()), QPoint(0, pixel.y())
+            sideways = False
+        else:
+            return None
+        if sideways:
+            modifiers &= ~Qt.ShiftModifier  # held, a slider scrolls a page per notch
+        return QWheelEvent(
+            event.position(),
+            event.globalPosition(),
+            pixel,
+            angle,
+            event.buttons(),
+            modifiers,
+            event.phase(),
+            event.inverted(),
+            event.source(),
+        )
 
     def mouseMoveEvent(self, event):
         index = self.indexAt(event.pos())
@@ -531,22 +622,12 @@ class GraphWidget(QWidget):
         self._model = GraphModel([], {})
         self._view.setModel(self._model)
 
-        # Single column, stretched to fill the panel
-        self._view.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self._view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-
-        # A history with more lanes than fit beside the commit info scrolls its
-        # graph sideways, under a bar the width of the graph column.
-        self._graph_scrollbar = QScrollBar(Qt.Horizontal)
-        self._graph_scrollbar.setAccessibleName("Graph lanes")
-        self._graph_scrollbar.setSingleStep(LANE_W)
-        self._graph_scrollbar.setVisible(False)
-        self._graph_wheel_carry = 0
-        self._graph_scrollbar.valueChanged.connect(self._on_graph_scrolled)
-        self._view.resized.connect(self._sync_graph_column)
-        self._view.graph_scroll_requested.connect(self._scroll_graph_by_wheel)
-        self._model.modelReset.connect(self._sync_graph_column)
-        self._model.rowsInserted.connect(self._sync_graph_column)
+        # One column, as wide as the list or the widest row, whichever is more.
+        # A history with more lanes than fit scrolls sideways, the rows whole.
+        self._view.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
+        self._view.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self._model.modelReset.connect(self._fit_view_to_rows)
+        self._model.rowsInserted.connect(self._fit_view_to_rows)
 
         self._view.selectionModel().currentRowChanged.connect(self._on_row_changed)
         self._view.pressed.connect(self._on_row_pressed)
@@ -639,11 +720,6 @@ class GraphWidget(QWidget):
         layout.addWidget(self._path_filter_bar)
         layout.addWidget(self._search_bar)
         layout.addWidget(self._view)
-        graph_scroll_row = QHBoxLayout()
-        graph_scroll_row.setContentsMargins(self._view.frameWidth(), 0, 0, 0)
-        graph_scroll_row.addWidget(self._graph_scrollbar)
-        graph_scroll_row.addStretch(1)
-        layout.addLayout(graph_scroll_row)
 
         self._rebuild_styles()
         connect_widget(self, rebuild=self._rebuild_styles)
@@ -673,6 +749,9 @@ class GraphWidget(QWidget):
         # The previous repo's commits mean nothing here, and would stay on
         # screen under this repo's name if its first load failed.
         self._model.reload([], {})
+        # The sideways range only follows the empty list on a later turn of the event
+        # loop, so a repo with as wide a graph would keep the old position.
+        self._view.horizontalScrollBar().setValue(0)
         self._load_new_listing()
 
     def set_repo_path(self, path: str | None) -> None:
@@ -1573,54 +1652,16 @@ class GraphWidget(QWidget):
     def _oid_at(self, row: int) -> str:
         return self._model.data(self._model.index(row, 0), OID_ROLE)
 
-    def _sync_graph_column(self) -> None:
-        """Size the graph column and its scrollbar to the list and to the history.
-
-        The column takes a share of the list's width. When the widest row's lanes
-        need more than that, the scrollbar covers the difference; otherwise it is
-        hidden and the graph sits as it always did.
-        """
-        bar = self._graph_scrollbar
-        column = graph_column_width(self._view.viewport().width())
-        widest = self._model.widest_lane_span
-        overflow = max(graph_width(widest) - column, 0) if widest else 0
-        bar.setFixedWidth(column)
-        bar.setPageStep(column)
-        bar.setRange(0, overflow)  # clamps the value, so a narrower history rewinds the graph
-        bar.setVisible(overflow > 0)
-        self._view.graph_scrollable = overflow > 0
-        self._view.itemDelegate().set_graph_column(column, bar.value())
-        self._view.viewport().update()
-
-    def _on_graph_scrolled(self, value: int) -> None:
-        delegate = self._view.itemDelegate()
-        delegate.set_graph_column(self._graph_scrollbar.pageStep(), value)
-        self._view.viewport().update()
-
-    def _scroll_graph_by_wheel(self, angle_delta: int) -> None:
-        # A touchpad sends many small deltas; the part of a pixel each one leaves
-        # over is carried to the next, so none of them rounds away to nothing.
-        # Counted in 1/_WHEEL_NOTCH of a pixel, so nothing is lost to floating point.
-        self._graph_wheel_carry += angle_delta * _WHEEL_LANES_PER_NOTCH * LANE_W
-        pixels = int(self._graph_wheel_carry / _WHEEL_NOTCH)  # toward zero, either way
-        self._graph_wheel_carry -= pixels * _WHEEL_NOTCH
-        bar = self._graph_scrollbar
-        bar.setValue(bar.value() - pixels)
+    def _fit_view_to_rows(self) -> None:
+        self._view.fit_rows(self._model.widest_lane_span)
 
     def _reveal_graph_lane(self, row: int) -> None:
-        """Scroll the graph, if need be, so the node of `row` is inside the column."""
+        """Scroll sideways, if need be, to the node of `row` and the start of its info."""
         lane_data = self._model.data(self._model.index(row, 0), LANE_ROLE)
-        bar = self._graph_scrollbar
-        if lane_data is None or bar.maximum() == 0:
-            return
-        centre = lane_data.lane * LANE_W + LANE_W // 2
-        if centre - LANE_W < bar.value():
-            bar.setValue(centre - LANE_W)
-        elif centre + LANE_W > bar.value() + bar.pageStep():
-            bar.setValue(centre + LANE_W - bar.pageStep())
+        if lane_data is not None:
+            self._view.reveal_row(lane_data.lane, lane_data.span)
 
     def _on_row_changed(self, current: QModelIndex, previous: QModelIndex) -> None:
-        self._reveal_graph_lane(current.row())
         oid = self._oid_at(current.row())
         if oid:
             self._supersede_pending_landing(oid)
@@ -1632,6 +1673,9 @@ class GraphWidget(QWidget):
         # immutable, so the pane never needs a reload for an unchanged oid; the
         # working tree refreshes via the reload coordinator, not this signal.
         if oid and oid != self._selected_oid:
+            # Only for a real change of selection: a reload or a restored selection
+            # must not undo the sideways position the user has scrolled to.
+            self._reveal_graph_lane(current.row())
             self._selected_oid = oid
             self.commit_selected.emit(oid)
 
