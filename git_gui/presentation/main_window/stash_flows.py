@@ -84,5 +84,4 @@ class StashFlowsMixin(AskedRepoGuardMixin):
 
     def _on_stash_clicked(self, oid: str) -> None:
         self._graph.clear_selection()
-        self._right_stack.setCurrentIndex(0)
-        self._diff.load_commit(oid)
+        self._show_commit_in_right_pane(oid)

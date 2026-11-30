@@ -17,6 +17,7 @@ class RightPanelMixin:
 
     def _wire_right_panel_signals(self) -> None:
         self._graph.commit_selected.connect(self._on_commit_selected)
+        self._right_pane.settled.connect(self._on_right_pane_settled)
         self._working_tree.working_tree_empty.connect(self._on_working_tree_empty)
         self._graph.insight_requested.connect(self._on_insight_requested)
         self._repo_list.clone_requested.connect(self._on_clone_requested)
@@ -34,9 +35,24 @@ class RightPanelMixin:
         if oid == WORKING_TREE_OID:
             self._right_stack.setCurrentIndex(1)
             self._working_tree.reload()
+            self._right_pane.open()
         else:
-            self._right_stack.setCurrentIndex(0)
-            self._diff.load_commit(oid)
+            self._show_commit_in_right_pane(oid)
+
+    def _on_right_pane_settled(self, opened: bool) -> None:
+        """The pane has come in and the commit list is narrower than when its commit was picked.
+
+        A commit on a far lane was scrolled to against the wide list; against this
+        one it may be out of view again.
+        """
+        if opened:
+            self._graph.reveal_selection()
+
+    def _show_commit_in_right_pane(self, oid: str) -> None:
+        """Put `oid` on the diff page, and bring the pane in if it is away."""
+        self._right_stack.setCurrentIndex(0)
+        self._diff.load_commit(oid)
+        self._right_pane.open()
 
     def _on_diff_view_changed(self) -> None:
         """Redraw both diff panes in the newly chosen view.
@@ -79,8 +95,7 @@ class RightPanelMixin:
         right commit once blame closes.
         """
         self._selected_oid = oid
-        self._right_stack.setCurrentIndex(0)
-        self._diff.load_commit(oid)
+        self._show_commit_in_right_pane(oid)
         self._graph.reload_with_extra_tip(oid)
 
     def _close_blame_pane(self) -> None:
@@ -102,8 +117,7 @@ class RightPanelMixin:
             if self._queries:
                 oid = self._queries.get_head_oid.execute()
         if oid and oid != WORKING_TREE_OID:
-            self._right_stack.setCurrentIndex(0)
-            self._diff.load_commit(oid)
+            self._show_commit_in_right_pane(oid)
 
     def _on_insight_requested(self) -> None:
         if self._queries is None:

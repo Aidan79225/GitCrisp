@@ -411,6 +411,28 @@ def test_widening_the_list_in_one_step_keeps_the_position_clamped_not_reset(qtbo
     assert _bar(widget).value() == _bar(widget).maximum() > 0
 
 
+def test_the_selected_commit_is_revealed_again_for_a_list_that_has_since_narrowed(qtbot):
+    widget = _shown(qtbot, _wide_history(LANES), width=1400)  # wide enough to need no scrolling
+    widget._view.selectRow(LANES)  # the root: its node on lane 0, its info after all 40 lanes
+    _node_x, info_x = _row_geometry(widget, LANES)
+    assert _visible(widget, info_x), "in the wide list there was nothing to scroll to"
+    widget.resize(260, 500)
+    qtbot.waitUntil(lambda: not _visible(widget, info_x))
+
+    widget.reveal_selection()
+
+    assert _visible(widget, info_x)
+
+
+def test_revealing_with_nothing_selected_does_nothing(qtbot):
+    widget = _shown_scrollable(qtbot, _wide_history(LANES))
+    _bar(widget).setValue(3 * LANE_W)
+
+    widget.reveal_selection()
+
+    assert _bar(widget).value() == 3 * LANE_W
+
+
 def test_a_node_less_than_a_lane_from_the_left_edge_is_given_a_lane_of_room(qtbot):
     widget = _shown_scrollable(qtbot, _wide_history(LANES))
     row = 5

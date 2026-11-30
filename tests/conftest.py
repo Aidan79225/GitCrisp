@@ -220,3 +220,15 @@ def _no_update_check(monkeypatch):
     from git_gui.presentation.services.update_checker import UpdateChecker
 
     monkeypatch.setattr(UpdateChecker, "check", lambda self: None)
+
+
+@pytest.fixture(autouse=True)
+def _right_pane_without_animation(monkeypatch):
+    """Open and close the main window's right pane at once.
+
+    A test that selects a commit and then looks at the diff must not find the
+    pane half open. The tests of the slide itself switch the animation back on.
+    """
+    from git_gui.presentation.widgets.slide_in_pane import SlideInPane
+
+    monkeypatch.setattr(SlideInPane, "ANIMATED", False)

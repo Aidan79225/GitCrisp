@@ -18,6 +18,7 @@ class _Host(RightPanelMixin):
         self._diff = MagicMock()
         self._left_stack = MagicMock()
         self._right_stack = MagicMock()
+        self._right_pane = MagicMock()
         self._splitter = MagicMock()
         self._graph_sizes = [220, 230, 950]
         self._blame_sizes = [220, 900, 480]
@@ -234,6 +235,7 @@ def test_picking_a_line_shows_the_change_straight_away(host, qtbot):
 
     host._diff.load_commit.assert_called_once_with("deadbeef")
     host._right_stack.setCurrentIndex.assert_called_once_with(0)
+    host._right_pane.open.assert_called_once_with()
     assert host._selected_oid == "deadbeef"
 
 
