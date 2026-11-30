@@ -161,7 +161,9 @@ def test_a_worktree_pygit2_will_not_open_still_reports_its_branch(fresh_repo, li
     which libgit2 refuses without a safe.directory entry, or as here a .git
     file pointing nowhere — is not missing, and its branch is still read from
     the admin dir rather than shown detached."""
-    (linked_worktree / ".git").write_text("gitdir: /nowhere\n")
+    git_file = linked_worktree / ".git"
+    git_file.unlink()  # git marks it hidden on Windows, where a hidden file cannot be overwritten
+    git_file.write_text("gitdir: /nowhere\n")
 
     wts = Pygit2Repository(str(fresh_repo)).list_worktrees()
 
