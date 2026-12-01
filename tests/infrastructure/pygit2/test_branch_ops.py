@@ -212,3 +212,78 @@ def test_cancel_stops_a_remote_branch_delete_and_keeps_the_branch(
     assert not worker.is_alive(), "Cancel did not stop the delete"
     assert isinstance(outcome.get("exc"), RemoteOperationCancelled)
     assert _git(remote, "branch", "--list", "feature").strip() == "feature"
+
+
+# ── checking out a commit ───────────────────────────────────────────────────
+
+
+@pytest.fixture
+def repo_with_two_commits(tmp_path):
+    """A repo on ``master`` whose second commit changes a.txt and adds b.txt.
+
+    Returns (path, first_oid, second_oid).
+    """
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "master")
+    _git(main, "config", "user.email", "t@t")
+    _git(main, "config", "user.name", "t")
+    (main / "a.txt").write_text("one\n")
+    _git(main, "add", ".")
+    _git(main, "commit", "-q", "-m", "first")
+    first = _git(main, "rev-parse", "HEAD").strip()
+    (main / "a.txt").write_text("two\n")
+    (main / "b.txt").write_text("added later\n")
+    _git(main, "add", ".")
+    _git(main, "commit", "-q", "-m", "second")
+    return main, first, _git(main, "rev-parse", "HEAD").strip()
+
+
+def test_checkout_commit_detaches_head_at_that_commit_and_restores_its_files(
+    repo_with_two_commits,
+):
+    main, first, _second = repo_with_two_commits
+
+    Pygit2Repository(str(main)).checkout_commit(first)
+
+    assert _git(main, "rev-parse", "HEAD").strip() == first
+    detached = subprocess.run(
+        ["git", "symbolic-ref", "-q", "HEAD"], cwd=main, capture_output=True, text=True
+    )
+    assert detached.returncode != 0, "HEAD still names a branch"
+    assert (main / "a.txt").read_text() == "one\n"
+    assert not (main / "b.txt").exists()
+    assert _git(main, "status", "--porcelain") == ""
+
+
+# ── deleting a branch on a remote ───────────────────────────────────────────
+
+
+@pytest.fixture
+def clone_of_a_remote_with_three_branches(tmp_path):
+    """A clone checked out on ``master`` whose bare remote also holds ``feature``
+    and ``other``, neither of which exists locally. The remote is named
+    ``upstream`` so that a writer hardcoding ``origin`` cannot pass.
+    Returns (clone, remote)."""
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "master", str(remote))
+    src = tmp_path / "src"
+    _git(tmp_path, "clone", "-q", "-o", "upstream", str(remote), str(src))
+    _git(src, "config", "user.email", "t@t")
+    _git(src, "config", "user.name", "t")
+    (src / "f.txt").write_text("hi\n")
+    _git(src, "add", ".")
+    _git(src, "commit", "-q", "-m", "init")
+    _git(src, "push", "-q", "upstream", "HEAD:master", "HEAD:feature", "HEAD:other")
+    return src, remote
+
+
+def test_delete_remote_branch_removes_only_that_branch_from_the_remote(
+    clone_of_a_remote_with_three_branches,
+):
+    clone, remote = clone_of_a_remote_with_three_branches
+
+    Pygit2Repository(str(clone)).delete_remote_branch("upstream", "feature")
+
+    heads = _git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+    assert heads == ["master", "other"]
