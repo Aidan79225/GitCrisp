@@ -34,6 +34,7 @@ Every feature below is one of three things:
 - **Auto-refresh** — the UI reloads automatically when the repo changes outside GitCrisp (e.g., a `git commit` in a terminal) or when you tab back after editing a file in your editor; your scroll position in the commit list is preserved across the refresh
 - Timestamps render in your local timezone (was UTC pre-2026-05-06)
 - Click a branch in the sidebar to scroll the graph to its HEAD
+- The right pane (the diff, or the working tree) is absent until something is selected, and then slides in from the right; opening or closing a repo puts it away again
 
 ### Working Tree & Staging
 - File-level stage / unstage with checkbox toggles

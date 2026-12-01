@@ -6,6 +6,13 @@ from git_gui.domain.entities import RepoState
 
 logger = logging.getLogger(__name__)
 
+_OPERATIONS_IN_PROGRESS = (
+    RepoState.MERGING,
+    RepoState.REBASING,
+    RepoState.CHERRY_PICKING,
+    RepoState.REVERTING,
+)
+
 
 class ReloadCoordinatorMixin:
     """Central sync — fans out reloads to sidebar/graph and refreshes banners.
@@ -52,6 +59,9 @@ class ReloadCoordinatorMixin:
         merge_msg = self._read_merge_msg() if state is RepoState.MERGING else None
         self._working_tree.update_conflict_banner(state, merge_msg)
         self._diff.update_state_banner(state)
+        if state in _OPERATIONS_IN_PROGRESS:
+            # Abort and Continue are in the banners of the right pane, and nowhere else.
+            self._right_pane.open()
 
     def _read_repo_state(self) -> RepoState:
         try:

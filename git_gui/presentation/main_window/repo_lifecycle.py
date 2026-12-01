@@ -258,7 +258,7 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
         self.setWindowTitle(f"GitCrisp — {path}")
         # Re-install the Git menu so its actions bind to the new repo.
         self._install_git_menu()
-        self._right_stack.setCurrentIndex(0)
+        self._put_the_right_pane_away()
 
         self._start_change_detector(path)
 
@@ -326,6 +326,16 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
             return _missing_worktree_message(path, error)
         return f"Cannot open {path}: {error}"
 
+    def _put_the_right_pane_away(self) -> None:
+        """Back to the diff page with nothing selected, and the pane out of sight.
+
+        At once, not slid: this is a repo being opened or closed, and the
+        selection of the repo before it, the oid included, means nothing in it.
+        """
+        self._right_stack.setCurrentIndex(0)
+        self._right_pane.close_pane(animated=False)
+        self._selected_oid = None
+
     def _stop_waiting_for_request(self) -> None:
         """Count nothing as on its way: the repo on screen is the latest request."""
         self._repo_request = _RepoRequest(self._repo_path) if self._repo_path else None
@@ -353,7 +363,7 @@ class RepoLifecycleMixin(AskedRepoGuardMixin):
         self._diff.set_buses(None, None)
         self._working_tree.set_repo_path(None)
         self._working_tree.set_buses(None, None)
-        self._right_stack.setCurrentIndex(0)
+        self._put_the_right_pane_away()
         self._repo_list.set_active_worktrees([])
         self._repo_list.reload()
         self.setWindowTitle("GitCrisp")

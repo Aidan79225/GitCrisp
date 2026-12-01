@@ -10,11 +10,12 @@ from PySide6.QtWidgets import QDialog
 
 from git_gui.domain.entities import ResetMode
 from git_gui.presentation.main_window.reflog_flow import ReflogFlowMixin
+from git_gui.presentation.main_window.right_panel import RightPanelMixin
 
 MODULE = "git_gui.presentation.main_window.reflog_flow"
 
 
-class _Host(ReflogFlowMixin):
+class _Host(ReflogFlowMixin, RightPanelMixin):
     """Bare composite standing in for MainWindow's attributes."""
 
     def __init__(self) -> None:
@@ -24,6 +25,7 @@ class _Host(ReflogFlowMixin):
         self._log_panel = MagicMock()
         self._left_stack = MagicMock()
         self._right_stack = MagicMock()
+        self._right_pane = MagicMock()
         self._splitter = MagicMock()
         self._graph_sizes = [220, 230, 950]
         self._blame_sizes = [220, 900, 480]
@@ -114,6 +116,7 @@ def test_picking_a_row_shows_that_state_in_the_diff(host, qtbot):
 
     host._diff.load_commit.assert_called_once_with("deadbeef")
     host._right_stack.setCurrentIndex.assert_called_once_with(0)
+    host._right_pane.open.assert_called_once_with()
     assert host._selected_oid == "deadbeef"
 
 

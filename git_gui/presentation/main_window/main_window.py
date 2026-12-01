@@ -45,6 +45,7 @@ from git_gui.presentation.widgets.graph import GraphWidget
 from git_gui.presentation.widgets.log_panel import LogPanel
 from git_gui.presentation.widgets.repo_list import RepoListWidget
 from git_gui.presentation.widgets.sidebar import SidebarWidget
+from git_gui.presentation.widgets.slide_in_pane import ClipHost, SlideInPane
 from git_gui.presentation.widgets.working_tree import WorkingTreeWidget
 
 
@@ -184,6 +185,8 @@ class MainWindow(
         self._right_stack = QStackedWidget()
         self._right_stack.addWidget(self._diff)  # index 0: commit mode
         self._right_stack.addWidget(self._working_tree)  # index 1: working tree
+        # Absent until something is selected, then slid in from the right.
+        self._right_pane = SlideInPane(self._right_stack)
 
     def _build_layout(self) -> None:
         # Vertical splitter for sidebar: branches on top, repos on bottom
@@ -199,8 +202,14 @@ class MainWindow(
 
         splitter = QSplitter(Qt.Horizontal)
         splitter.addWidget(sidebar_splitter)
-        splitter.addWidget(self._left_stack)
-        splitter.addWidget(self._right_stack)
+        splitter.addWidget(ClipHost(self._left_stack))  # held still while the right pane slides
+        splitter.addWidget(self._right_pane)
+        # The sidebar keeps its width when the right pane comes and goes, and when the
+        # window is resized; the list and the pane share the rest. Without this the
+        # sidebar takes a share of what the pane gives up, and jumps.
+        for index, stretch in enumerate((0, 1, 1)):
+            splitter.setStretchFactor(index, stretch)
+        self._right_pane.set_width_provider(self._wanted_right_width)
         self._splitter = splitter
         self._restore_splits(splitter, sidebar_splitter)
 

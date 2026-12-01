@@ -1655,6 +1655,12 @@ class GraphWidget(QWidget):
     def _fit_view_to_rows(self) -> None:
         self._view.fit_rows(self._model.widest_lane_span)
 
+    def reveal_selection(self) -> None:
+        """Scroll sideways to the selected commit again, for a list resized since it was picked."""
+        row = self._view.currentIndex().row()
+        if row >= 0:
+            self._reveal_graph_lane(row)
+
     def _reveal_graph_lane(self, row: int) -> None:
         """Scroll sideways, if need be, to the node of `row` and the start of its info."""
         lane_data = self._model.data(self._model.index(row, 0), LANE_ROLE)

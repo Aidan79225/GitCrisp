@@ -97,8 +97,7 @@ class ReflogFlowMixin(AskedRepoGuardMixin):
         nothing references them.
         """
         self._selected_oid = oid
-        self._right_stack.setCurrentIndex(0)
-        self._diff.load_commit(oid)
+        self._show_commit_in_right_pane(oid)
 
     def _on_reflog_restore_requested(self, oid: str, entry_label: str) -> None:
         """Move the branch back to where it was before a reflog entry.
