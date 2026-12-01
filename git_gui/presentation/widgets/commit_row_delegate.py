@@ -3,6 +3,10 @@
 Both halves share one cell so the info can start at a per-row indent — just
 clear of the lanes that row actually draws — instead of every row waiting on
 the widest row in the history.
+
+The info is as wide as the list's viewport leaves it, never narrower than a
+readable minimum, and not as wide as the cell: a cell wider than the list (a
+graph that scrolls sideways) must not push a row's date and sha out of view.
 """
 
 from __future__ import annotations
@@ -11,7 +15,12 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QTextLayout, QTextOption
-from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+)
 
 from git_gui.presentation.models.graph_model import INFO_ROLE, LANE_ROLE, CommitInfo, LaneData
 from git_gui.presentation.theme import ColorRole, get_theme_manager
@@ -43,6 +52,7 @@ AUTHOR_DATE_GAP = 8  # least space between the author and the date
 HEADER_V_PAD = 8  # vertical room around the text of the author line and each badge line
 ROW_BOTTOM_PAD = 8  # slack below the last message line
 FALLBACK_ROW_WIDTH = 400  # width assumed for the info before the view has sized the row
+MIN_INFO_WIDTH = 320  # least width a row's info keeps, however many lanes the graph needs
 
 MESSAGE_LINES = 3  # lines every row reserves for the commit subject
 
@@ -62,9 +72,31 @@ def _row_height(fm: QFontMetrics, badge_lines: int) -> int:
     return _headers_height(fm, badge_lines) + fm.height() * MESSAGE_LINES + ROW_BOTTOM_PAD
 
 
-def _info_width(row_width: int, indent: int) -> int:
-    """The commit info's width: right of the row's lanes, inside its padding."""
-    return max(row_width - indent - CELL_PAD * 2, 1)
+def readable_info_width(viewport_width: int) -> int:
+    """The least width a row's info keeps: a fixed minimum, but never over half a narrow list."""
+    return min(MIN_INFO_WIDTH, viewport_width // 2)
+
+
+def row_info_width(viewport_width: int, indent: int) -> int:
+    """The commit info's width: what the viewport leaves right of the row's lanes, or the minimum."""
+    return max(viewport_width - indent - CELL_PAD * 2, readable_info_width(viewport_width))
+
+
+def _info_room(option: QStyleOptionViewItem, indent: int) -> int:
+    """The info's width for the row *option* describes, its lanes taking *indent*.
+
+    The viewport's width when the cell sits in a scroll area, otherwise the
+    cell's own, or a width assumed before the view has sized the row. paint
+    and sizeHint both ask here, or a row's height and its text would disagree.
+    """
+    widget = option.widget
+    if isinstance(widget, QAbstractScrollArea):
+        available = widget.viewport().width()
+    elif option.rect.width() > 0:
+        available = option.rect.width()
+    else:
+        available = indent + FALLBACK_ROW_WIDTH
+    return row_info_width(available, indent)
 
 
 def _message_line_spans(painter: QPainter, message: str, width: int) -> list[tuple[int, int]]:
@@ -191,8 +223,7 @@ class CommitRowDelegate(QStyledItemDelegate):
             return QSize(option.rect.width(), _row_height(fm, badge_lines=1))
 
         indent = self._graph_indent(index.data(LANE_ROLE))
-        row_w = option.rect.width() if option.rect.width() > 0 else indent + FALLBACK_ROW_WIDTH
-        badge_lines = _badge_line_count(_place_badges(fm, info, _info_width(row_w, indent)))
+        badge_lines = _badge_line_count(_place_badges(fm, info, _info_room(option, indent)))
         return QSize(option.rect.width(), _row_height(fm, badge_lines))
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
@@ -228,18 +259,18 @@ class CommitRowDelegate(QStyledItemDelegate):
         fm = painter.fontMetrics()
         header_h = _header_height(fm)
         left = row_rect.left() + indent + CELL_PAD
-        cell_w = _info_width(row_rect.width(), indent)
+        info_w = _info_room(option, indent)
 
         # ── Sub-row 1: author (left) + datetime (right) ──────────────────────
-        header = QRect(left, row_rect.top(), cell_w, header_h)
+        header = QRect(left, row_rect.top(), info_w, header_h)
         self._paint_author_and_date(painter, info, header)
 
         # ── Sub-row 2+: branch badges (left, multi-line) + hash (right, first line) ─
-        first_ref_line = QRect(left, row_rect.top() + header_h, cell_w, header_h)
+        first_ref_line = QRect(left, row_rect.top() + header_h, info_w, header_h)
         badge_lines = self._paint_refs(painter, info, first_ref_line)
 
         msg_top = row_rect.top() + _headers_height(fm, badge_lines)
-        first_message_line = QRect(left, msg_top, cell_w, fm.height())
+        first_message_line = QRect(left, msg_top, info_w, fm.height())
         self._paint_message(painter, info.message, first_message_line)
 
         self._paint_divider(painter, row_rect)
