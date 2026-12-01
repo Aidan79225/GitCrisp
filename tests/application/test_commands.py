@@ -3,19 +3,33 @@ from unittest.mock import MagicMock
 
 from git_gui.application.commands import (
     AmendCommit,
+    ApplyStash,
+    CancelRemoteOp,
     Checkout,
     CreateBranch,
     CreateCommit,
+    CreateTag,
     DeleteBranch,
+    DeleteRemoteTag,
+    DeleteTag,
+    DiscardFile,
+    DiscardHunk,
+    DropStash,
     Fetch,
+    FetchAllPrune,
+    ForcePush,
     Merge,
     PopStash,
     Pull,
     Push,
+    PushTag,
     Rebase,
+    SetIdentity,
     StageFiles,
+    StageHunk,
     Stash,
     UnstageFiles,
+    UnstageHunk,
 )
 from git_gui.domain.entities import Branch, Commit
 from git_gui.domain.ports import IRepositoryWriter
@@ -119,6 +133,90 @@ def test_pop_stash():
     w = _writer()
     PopStash(w).execute(0)
     w.pop_stash.assert_called_once_with(0)
+
+
+def test_set_identity_passes_name_email_and_scope_in_order():
+    w = _writer()
+    SetIdentity(w).execute("Ada Lovelace", "ada@example.test", True)
+    w.set_identity.assert_called_once_with("Ada Lovelace", "ada@example.test", True)
+
+
+def test_create_tag_passes_name_oid_and_message_in_order():
+    w = _writer()
+    CreateTag(w).execute("v1.2.3", "c0ffee", "release notes")
+    w.create_tag.assert_called_once_with("v1.2.3", "c0ffee", "release notes")
+
+
+def test_delete_tag_passes_name():
+    w = _writer()
+    DeleteTag(w).execute("v9.9.9")
+    w.delete_tag.assert_called_once_with("v9.9.9")
+
+
+def test_push_tag_passes_remote_then_name():
+    w = _writer()
+    PushTag(w).execute("upstream", "v2.0.0")
+    w.push_tag.assert_called_once_with("upstream", "v2.0.0")
+
+
+def test_delete_remote_tag_passes_remote_then_name():
+    w = _writer()
+    DeleteRemoteTag(w).execute("mirror", "v3.1.4")
+    w.delete_remote_tag.assert_called_once_with("mirror", "v3.1.4")
+
+
+def test_force_push_passes_remote_then_branch():
+    w = _writer()
+    ForcePush(w).execute("fork", "topic/force")
+    w.force_push.assert_called_once_with("fork", "topic/force")
+
+
+def test_fetch_all_prune_calls_writer_once():
+    w = _writer()
+    FetchAllPrune(w).execute()
+    w.fetch_all_prune.assert_called_once_with()
+
+
+def test_cancel_remote_op_calls_writer_once():
+    w = _writer()
+    CancelRemoteOp(w).execute()
+    w.cancel_remote_op.assert_called_once_with()
+
+
+def test_apply_stash_passes_index():
+    w = _writer()
+    ApplyStash(w).execute(3)
+    w.apply_stash.assert_called_once_with(3)
+
+
+def test_drop_stash_passes_index():
+    w = _writer()
+    DropStash(w).execute(4)
+    w.drop_stash.assert_called_once_with(4)
+
+
+def test_stage_hunk_passes_path_then_header():
+    w = _writer()
+    StageHunk(w).execute("src/stage.py", "@@ -1,2 +3,4 @@")
+    w.stage_hunk.assert_called_once_with("src/stage.py", "@@ -1,2 +3,4 @@")
+
+
+def test_unstage_hunk_passes_path_then_header():
+    w = _writer()
+    UnstageHunk(w).execute("src/unstage.py", "@@ -5,6 +7,8 @@")
+    w.unstage_hunk.assert_called_once_with("src/unstage.py", "@@ -5,6 +7,8 @@")
+
+
+def test_discard_file_passes_path():
+    w = _writer()
+    DiscardFile(w).execute("docs/discard-me.md")
+    w.discard_file.assert_called_once_with("docs/discard-me.md")
+
+
+def test_discard_hunk_passes_path_then_header():
+    w = _writer()
+    DiscardHunk(w).execute("src/discard.py", "@@ -9,1 +9,2 @@")
+    w.discard_hunk.assert_called_once_with("src/discard.py", "@@ -9,1 +9,2 @@")
 
 
 from git_gui.application.commands import MergeCommit, RebaseOntoCommit
