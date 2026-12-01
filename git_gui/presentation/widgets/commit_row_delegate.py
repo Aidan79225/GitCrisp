@@ -5,8 +5,9 @@ clear of the lanes that row actually draws — instead of every row waiting on
 the widest row in the history.
 
 The info is as wide as the list's viewport leaves it, never narrower than a
-readable minimum, and not as wide as the cell: a cell wider than the list (a
-graph that scrolls sideways) must not push a row's date and sha out of view.
+readable minimum, and not as wide as the cell: the cell is as wide as the
+widest row needs, which can be wider than the list when the graph has more
+lanes than fit, and must not push a row's date and sha out of view.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
     QStyleOptionViewItem,
 )
 
-from git_gui.presentation.models.graph_model import INFO_ROLE, LANE_ROLE, CommitInfo, LaneData
+from git_gui.presentation.models.graph_model import INFO_ROLE, LANE_ROLE, CommitInfo
 from git_gui.presentation.theme import ColorRole, get_theme_manager
 from git_gui.presentation.widgets.graph_lane_painter import paint_lanes, row_graph_width
 from git_gui.presentation.widgets.ref_badge_delegate import (
@@ -80,6 +81,15 @@ def readable_info_width(viewport_width: int) -> int:
 def row_info_width(viewport_width: int, indent: int) -> int:
     """The commit info's width: what the viewport leaves right of the row's lanes, or the minimum."""
     return max(viewport_width - indent - CELL_PAD * 2, readable_info_width(viewport_width))
+
+
+def row_width(viewport_width: int, indent: int) -> int:
+    """How wide a row is: its lanes, then its info with the padding around it.
+
+    Never less than the viewport; more only for a row whose lanes leave the
+    info less than its minimum.
+    """
+    return indent + CELL_PAD * 2 + row_info_width(viewport_width, indent)
 
 
 def _info_room(option: QStyleOptionViewItem, indent: int) -> int:
@@ -190,39 +200,13 @@ def _badge_line_count(placed: list[_PlacedBadge]) -> int:
 
 
 class CommitRowDelegate(QStyledItemDelegate):
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._graph_limit: int | None = None
-        self._graph_scroll = 0
-
-    def set_graph_column(self, limit: int | None, scroll: int) -> None:
-        """How much of the row the lane graph may take, and how far it is scrolled.
-
-        A row whose lanes reach past `limit` pixels shows only that much of them
-        (the rest is scrolled into view by `scroll`), so the commit info keeps
-        its room however wide the history gets. Narrower rows are unaffected.
-        `None` lets every row take what its own lanes need.
-        """
-        self._graph_limit = limit
-        self._graph_scroll = scroll
-
-    @property
-    def graph_scroll(self) -> int:
-        """How many pixels the graph is scrolled sideways."""
-        return self._graph_scroll
-
-    def _graph_indent(self, lane_data: LaneData | None) -> int:
-        """Where this row's commit info starts: right of the part of its graph shown."""
-        indent = row_graph_width(lane_data)
-        return indent if self._graph_limit is None else min(indent, self._graph_limit)
-
     def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
         fm = option.fontMetrics
         info: CommitInfo | None = index.data(INFO_ROLE)
         if info is None:
             return QSize(option.rect.width(), _row_height(fm, badge_lines=1))
 
-        indent = self._graph_indent(index.data(LANE_ROLE))
+        indent = row_graph_width(index.data(LANE_ROLE))
         badge_lines = _badge_line_count(_place_badges(fm, info, _info_room(option, indent)))
         return QSize(option.rect.width(), _row_height(fm, badge_lines))
 
@@ -244,12 +228,10 @@ class CommitRowDelegate(QStyledItemDelegate):
             painter.fillRect(row_rect, _selection_color())
 
         # ── Lane graph, then the commit info clear of it ──────────────────────
-        indent = self._graph_indent(lane_data)
+        indent = row_graph_width(lane_data)
         if lane_data is not None:
             graph_rect = QRect(row_rect.left(), row_rect.top(), indent, row_rect.height())
-            paint_lanes(
-                painter, graph_rect, lane_data, selected=selected, x_offset=self._graph_scroll
-            )
+            paint_lanes(painter, graph_rect, lane_data, selected=selected)
 
         if info is None:
             self._paint_divider(painter, row_rect)

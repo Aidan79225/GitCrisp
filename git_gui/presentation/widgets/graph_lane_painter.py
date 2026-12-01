@@ -18,8 +18,6 @@ NODE_R = 5  # commit node circle radius (outline centre)
 NODE_STROKE_W = 2  # commit node outline thickness
 LANE_STROKE_W = 2  # thickness of every lane line and edge, so rows join seamlessly
 GRAPH_GAP = 4  # breathing room between the last lane and the commit info
-GRAPH_COLUMN_SHARE = 0.4  # most of the list's width the graph takes; wider histories scroll
-MIN_GRAPH_COLUMN_LANES = 4  # lanes the graph keeps even in a list too narrow for its share
 
 
 def _lane_colors() -> list[str]:
@@ -51,11 +49,6 @@ def graph_width(n_lanes: int) -> int:
     return max(n_lanes, 1) * LANE_W + GRAPH_GAP
 
 
-def graph_column_width(viewport_width: int) -> int:
-    """The most of a list `viewport_width` pixels wide that its graph may take."""
-    return max(int(viewport_width * GRAPH_COLUMN_SHARE), graph_width(MIN_GRAPH_COLUMN_LANES))
-
-
 def row_graph_width(lane_data: LaneData | None) -> int:
     """Width the graph needs on this row — the per-row indent for commit info.
 
@@ -74,20 +67,18 @@ def paint_lanes(
     lane_data: LaneData,
     *,
     selected: bool,
-    x_offset: int = 0,
 ) -> None:
     """Draw one row of the lane graph inside ``rect``.
 
     ``rect`` is the graph's slice of the row; painting is clipped to it so lanes
-    past its edge can never bleed into the commit info. ``x_offset`` is how far
-    the graph is scrolled sideways: every lane moves that many pixels left.
+    past its edge can never bleed into the commit info.
     """
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing)
     painter.setClipRect(rect)
 
     lane_colors = _lane_colors()
-    left = rect.left() - x_offset
+    left = rect.left()
     top = rect.top()
     bot = rect.bottom()
     mid = (top + bot) // 2
