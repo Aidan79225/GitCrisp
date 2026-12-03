@@ -46,3 +46,54 @@ def test_a_non_ascii_remote_tag_does_not_hide_the_others(with_origin):
     tags = Pygit2Repository(str(with_origin)).get_remote_tags("origin")
 
     assert sorted(tags) == ["v1.0", "Łódź"]
+
+
+# ── pushing and deleting tags on a remote ───────────────────────────────────
+
+
+def _git_out(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _tags_of(repo: Path) -> dict[str, str]:
+    """Every tag of ``repo`` as {name: object id}, read from the repository itself."""
+    out = _git_out(repo, "for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/tags")
+    return dict(line.split(" ") for line in out.splitlines())
+
+
+@pytest.fixture
+def with_two_local_tags(with_origin: Path) -> Path:
+    """with_origin, its remote renamed ``upstream`` so that a writer hardcoding
+    ``origin`` cannot pass, plus an annotated ``v1`` and a lightweight ``v2``,
+    on two commits."""
+    _git(with_origin, "remote", "rename", "origin", "upstream")
+    _git(with_origin, "tag", "-a", "v1", "-m", "release one")
+    (with_origin / "next.txt").write_text("next\n")
+    _git(with_origin, "add", ".")
+    _git(with_origin, "commit", "-q", "-m", "next")
+    _git(with_origin, "tag", "v2")
+    return with_origin
+
+
+def test_push_tag_publishes_that_tag_and_only_that_tag(with_two_local_tags, tmp_path):
+    local = with_two_local_tags
+    remote = tmp_path / "remote.git"
+
+    Pygit2Repository(str(local)).push_tag("upstream", "v1")
+
+    assert _tags_of(remote) == {"v1": _tags_of(local)["v1"]}
+
+
+def test_delete_remote_tag_removes_that_tag_and_keeps_the_other_remote_tags(
+    with_two_local_tags, tmp_path
+):
+    local = with_two_local_tags
+    remote = tmp_path / "remote.git"
+    _git(local, "push", "-q", "upstream", "--tags")
+
+    Pygit2Repository(str(local)).delete_remote_tag("upstream", "v1")
+
+    assert _tags_of(remote) == {"v2": _tags_of(local)["v2"]}
+    assert "v1" in _tags_of(local), "only the remote copy should go"

@@ -79,3 +79,34 @@ def test_git_commands_still_run_beside_a_remote_libgit2_rejects(
     assert _git(clone, "diff", "--cached", "--name-only").strip() == "f.txt"
     _git(clone, "commit", "-q", "-m", "change")
     impl.pull("origin", "master")
+
+
+# ── global identity ─────────────────────────────────────────────────────────
+
+
+def test_set_identity_global_writes_the_global_config_and_not_the_repository(tmp_path, monkeypatch):
+    global_config = tmp_path / "global.gitconfig"
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    # No identity in the repository itself: the author of the one commit is
+    # given on the command line.
+    seed = ["-c", "user.name=seed", "-c", "user.email=seed@example.com"]
+    for args in (
+        ["init", "-q", "-b", "master"],
+        [*seed, "commit", "-q", "--allow-empty", "-m", "init"],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    Pygit2Repository(str(repo)).set_identity("Ada", "ada@example.com", global_=True)
+
+    def read(file: Path, key: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", "config", "--file", str(file), "--get", key], capture_output=True, text=True
+        )
+
+    assert read(global_config, "user.name").stdout.strip() == "Ada"
+    assert read(global_config, "user.email").stdout.strip() == "ada@example.com"
+    local_config = repo / ".git" / "config"
+    assert read(local_config, "user.name").returncode == 1
+    assert read(local_config, "user.email").returncode == 1
