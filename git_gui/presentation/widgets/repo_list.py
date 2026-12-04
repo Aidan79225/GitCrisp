@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 
 import pygit2
-from PySide6.QtCore import QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QFont, QFontMetrics, QPainter, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -43,6 +43,11 @@ def _display_path(path: str) -> str:
     if rel == Path("."):
         return "~"
     return "~/" + rel.as_posix()
+
+
+def _row_key(index: QModelIndex) -> tuple:
+    """What names a row across a reload: a section by its title, a repo by its path."""
+    return (index.data(_KIND_ROLE), index.data(Qt.UserRole) or index.data(Qt.DisplayRole))
 
 
 def _counts_as_a_repo(path: str) -> bool:
@@ -440,6 +445,7 @@ class RepoListWidget(QWidget):
         return None
 
     def reload(self) -> None:
+        place = self._place_in_the_list()
         self._model.clear()
         active = self._open_repo()
 
@@ -488,6 +494,40 @@ class RepoListWidget(QWidget):
             self._model.appendRow(recent_header)
 
         self._tree.expandAll()
+        self._return_to(place)
+
+    def _place_in_the_list(self) -> tuple[int, set[tuple]]:
+        """Where the user has the list: how far it is scrolled, and which rows they folded.
+
+        A reload rebuilds every row, and the tree starts over at the top with
+        everything open. Reloads follow clicks, so without this the list moves
+        under the user's hand each time they pick a repo.
+        """
+        folded = {
+            _row_key(index)
+            for index in self._rows_with_children()
+            if not self._tree.isExpanded(index)
+        }
+        return self._tree.verticalScrollBar().value(), folded
+
+    def _return_to(self, place: tuple[int, set[tuple]]) -> None:
+        scrolled, folded = place
+        for index in self._rows_with_children():
+            if _row_key(index) in folded:
+                self._tree.collapse(index)
+        self._tree.verticalScrollBar().setValue(scrolled)
+
+    def _rows_with_children(self) -> list[QModelIndex]:
+        found: list[QModelIndex] = []
+        pending = [self._model.index(r, 0) for r in range(self._model.rowCount())]
+        while pending:
+            index = pending.pop()
+            if self._model.hasChildren(index):
+                found.append(index)
+                pending.extend(
+                    self._model.index(r, 0, index) for r in range(self._model.rowCount(index))
+                )
+        return found
 
     def _make_worktree_item(self, wt: Worktree, is_active: bool = False) -> QStandardItem:
         label = wt.branch or "(detached)"
