@@ -25,8 +25,7 @@ def test_init_calls_sentry_when_dsn_set(monkeypatch):
     kwargs = fake_sentry.init.call_args.kwargs
     assert kwargs["dsn"] == "https://key@example.ingest.sentry.io/123"
     assert kwargs["traces_sample_rate"] == 0.0
-    assert kwargs["profiles_sample_rate"] == 0.0
-    assert kwargs["send_default_pii"] is False
+    assert kwargs["data_collection"]["user_info"] is False
     assert kwargs["release"].startswith("gitcrisp@")
 
 
@@ -144,7 +143,7 @@ def test_init_keeps_local_variables_and_hostname_out_of_reports(monkeypatch):
     with patch.dict("sys.modules", {"sentry_sdk": fake_sentry}):
         init_crash_reporting()
     kwargs = fake_sentry.init.call_args.kwargs
-    assert kwargs["include_local_variables"] is False
+    assert kwargs["data_collection"]["stack_frame_variables"] is False
     assert kwargs["server_name"] is not None
     assert kwargs["server_name"] != socket.gethostname()
 

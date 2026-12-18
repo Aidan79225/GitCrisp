@@ -122,11 +122,11 @@ def init_crash_reporting(enabled: bool = True) -> bool:
         release=f"gitcrisp@{_get_version()}",
         environment=os.environ.get("GITCRISP_ENV", "production"),
         traces_sample_rate=0.0,
-        profiles_sample_rate=0.0,
-        send_default_pii=False,
-        # Locals hold repository paths and the text of the user's files, and
-        # the SDK's default server name is the machine's hostname.
-        include_local_variables=False,
+        # Locals hold repository paths and the text of the user's files. Since
+        # sentry-sdk 3 both are collected unless switched off here: the older
+        # send_default_pii and include_local_variables options are gone.
+        data_collection={"user_info": False, "stack_frame_variables": False},
+        # The SDK's default server name is the machine's hostname.
         server_name="",
         before_send=_before_send,
     )

@@ -169,7 +169,7 @@ requires-dist = [
     { name = "pygit2", specifier = ">=1.19.3,<2" },
     { name = "pygments", specifier = ">=2.17" },
     { name = "pyside6", specifier = ">=6.11.1,<7" },
-    { name = "sentry-sdk", specifier = ">=2.65.0" },
+    { name = "sentry-sdk", specifier = ">=2.70.0" },
 ]
 
 [package.metadata.requires-dev]
