@@ -12,11 +12,11 @@ from PySide6.QtWidgets import QLabel, QWidget
 
 from git_gui.domain.entities import Commit, FileStatus, FileVersion, FileVersions
 from git_gui.presentation.widgets.diff import DiffWidget
+from git_gui.presentation.widgets.image_decode import ImageFile
 from git_gui.presentation.widgets.image_preview import (
     MAX_IMAGE_BYTES,
     ImageCanvas,
     ImagePreview,
-    decode_image,
     is_image_path,
     make_image_preview,
 )
@@ -32,6 +32,10 @@ def _image_bytes(width: int, height: int, fmt: str = "PNG") -> bytes:
     buffer.open(QIODevice.WriteOnly)
     assert image.save(buffer, fmt)
     return bytes(data.data())
+
+
+def _decode(data: bytes):
+    return ImageFile(data).read_page()
 
 
 def _version(data: bytes) -> FileVersion:
@@ -108,14 +112,14 @@ def test_the_picture_has_an_accessible_name(qtbot):
 @pytest.mark.parametrize("shape", [(5000, 1), (1, 5000)])
 def test_a_very_thin_picture_still_decodes(qtbot, shape):
     """Scaling it down must not take its short side to nothing."""
-    decoded = decode_image(_image_bytes(*shape))
+    decoded = _decode(_image_bytes(*shape))
 
     assert decoded is not None
     assert (decoded.real_size.width(), decoded.real_size.height()) == shape
 
 
 def test_a_huge_image_is_decoded_smaller_and_reports_its_real_size(qtbot):
-    image, size = decode_image(_image_bytes(4000, 100))
+    image, size = _decode(_image_bytes(4000, 100))
 
     assert (size.width(), size.height()) == (4000, 100)
     assert image.width() == 1600
@@ -133,7 +137,7 @@ def test_an_icon_shows_its_largest_picture():
         entries += offset.to_bytes(4, "little")
         offset += len(data)
 
-    image, size = decode_image(header + entries + small + large)
+    image, size = _decode(header + entries + small + large)
 
     assert (image.width(), size.width()) == (48, 48)
 
@@ -147,7 +151,7 @@ def test_an_icon_shows_its_largest_picture():
     ],
 )
 def test_the_canvas_is_as_tall_as_the_picture_it_draws(qtbot, image, width, height):
-    canvas = ImageCanvas(decode_image(_image_bytes(*image))[0])
+    canvas = ImageCanvas(_decode(_image_bytes(*image))[0])
     qtbot.addWidget(canvas)
     canvas.resize(width, canvas.height())
     canvas.show()
@@ -155,7 +159,7 @@ def test_the_canvas_is_as_tall_as_the_picture_it_draws(qtbot, image, width, heig
 
 
 def test_the_canvas_does_not_demand_the_width_of_its_picture(qtbot):
-    canvas = ImageCanvas(decode_image(_image_bytes(900, 90))[0])
+    canvas = ImageCanvas(_decode(_image_bytes(900, 90))[0])
     qtbot.addWidget(canvas)
 
     assert canvas.minimumSizeHint().width() < 100

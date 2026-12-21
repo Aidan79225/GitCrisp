@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from pathlib import PurePosixPath
-from typing import NamedTuple
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRect, QSize, Qt
-from PySide6.QtGui import QImage, QImageIOHandler, QImageReader, QPainter
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, QTimer, Signal
+from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QSizePolicy,
     QStyle,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -19,64 +19,20 @@ from PySide6.QtWidgets import (
 from git_gui.domain.entities import FileVersion, FileVersions
 from git_gui.presentation.theme import ColorRole, get_theme_manager
 from git_gui.presentation.widgets.diff_block import make_block_notice, make_muted_label
+from git_gui.presentation.widgets.image_decode import FrameSequence, ImageFile
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-_MAX_DECODE_SIDE = 1600
 _MAX_SHOWN_HEIGHT = 320
 _CHECKER = 8
 
-# SVG is left to its text diff: it can name files and network paths outside
-# itself, and the commits on screen may come from anyone.
+# SVG is left to its text diff (see image_decode).
 _SUFFIXES = frozenset(
     {".png", ".jpg", ".jpeg", ".jfif", ".gif", ".bmp", ".webp", ".ico", ".tif", ".tiff"}
 )
-_FORMATS = frozenset({b"png", b"jpeg", b"gif", b"bmp", b"webp", b"ico", b"tiff"})
 
 
 def is_image_path(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in _SUFFIXES
-
-
-class DecodedImage(NamedTuple):
-    picture: QImage  # scaled down when the file holds a huge one
-    real_size: QSize
-
-
-def decode_image(data: bytes) -> DecodedImage | None:
-    """The picture in *data*, or None when it is not one that can be shown."""
-    buffer = QBuffer()
-    buffer.setData(QByteArray(data))
-    buffer.open(QIODevice.ReadOnly)
-    # By content, so a PNG saved as .jpg still shows and an SVG named .png is
-    # not handed to the SVG renderer.
-    detected = bytes(QImageReader.imageFormat(buffer).data())
-    if detected not in _FORMATS:
-        return None
-    reader = QImageReader(buffer, detected)
-    if detected == b"ico":
-        _go_to_largest_picture(reader)
-    reader.setAutoTransform(True)
-    size = reader.size()
-    if max(size.width(), size.height()) > _MAX_DECODE_SIDE:
-        bounds = QSize(_MAX_DECODE_SIDE, _MAX_DECODE_SIDE)
-        # A thin strip would otherwise scale to no width at all.
-        reader.setScaledSize(size.scaled(bounds, Qt.KeepAspectRatio).expandedTo(QSize(1, 1)))
-    if reader.transformation() & QImageIOHandler.Transformation.TransformationRotate90:
-        size.transpose()
-    image = reader.read()
-    if image.isNull():
-        return None
-    return DecodedImage(image, size if size.isValid() else image.size())
-
-
-def _go_to_largest_picture(reader: QImageReader) -> None:
-    """An .ico holds several sizes, and the first is usually the smallest."""
-    areas = []
-    for index in range(reader.imageCount()):
-        reader.jumpToImage(index)
-        areas.append(reader.size().width() * reader.size().height())
-    if areas:
-        reader.jumpToImage(areas.index(max(areas)))
 
 
 class ImageCanvas(QWidget):
@@ -93,6 +49,21 @@ class ImageCanvas(QWidget):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setFixedHeight(min(image.height(), _MAX_SHOWN_HEIGHT))
 
+    def picture(self) -> QImage:
+        return self._image
+
+    def set_picture(self, image: QImage) -> None:
+        """Draw *image* instead, taking the height it needs if its size differs."""
+        resized = image.size() != self._image.size()
+        self._image = image
+        if resized:
+            self._fit_height()
+        self.update()
+
+    def _fit_height(self) -> None:
+        self._width_fitted_to = self.width()
+        self.setFixedHeight(self._fitted_size(_MAX_SHOWN_HEIGHT).height())
+
     def _fitted_size(self, max_height: int) -> QSize:
         width, height = self._image.width(), self._image.height()
         scale = min(1.0, self.width() / width, max_height / height)
@@ -107,8 +78,7 @@ class ImageCanvas(QWidget):
         fitted_to = self._width_fitted_to
         if fitted_to is not None and fitted_to <= self.width() <= fitted_to + scrollbar:
             return
-        self._width_fitted_to = self.width()
-        self.setFixedHeight(self._fitted_size(_MAX_SHOWN_HEIGHT).height())
+        self._fit_height()
 
     def paintEvent(self, event) -> None:
         target = QRect(self.rect().topLeft(), self._fitted_size(self.height()))
@@ -127,6 +97,154 @@ class ImageCanvas(QWidget):
                 painter.fillRect(QRect(x, y, _CHECKER, _CHECKER) & target, square_color)
 
 
+class _Player(QObject):
+    """Plays an animation on a canvas for as long as the canvas is shown."""
+
+    def __init__(self, frames: FrameSequence, delay_ms: int, canvas: ImageCanvas) -> None:
+        super().__init__(canvas)
+        self._frames = frames
+        self._delay_ms = delay_ms
+        self._canvas = canvas
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._advance)
+        canvas.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Show:
+            self._timer.start(self._delay_ms)
+        elif event.type() == QEvent.Hide:
+            self._timer.stop()
+        return False
+
+    def _advance(self) -> None:
+        # Scrolled out of sight is not hidden: keep time, but decode nothing.
+        if not self._canvas.visibleRegion().isEmpty():
+            frame = self._frames.next_frame()
+            if frame is None:
+                return
+            self._canvas.set_picture(frame.picture)
+            self._delay_ms = frame.delay_ms
+        self._timer.start(self._delay_ms)
+
+
+class _Pager(QWidget):
+    """Previous and next buttons around "Page n of m"."""
+
+    page_changed = Signal(int)
+
+    def __init__(self, page_count: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._page_count = page_count
+        self._page = 0
+        self._previous = _page_button("‹", "Previous page")
+        self._next = _page_button("›", "Next page")
+        self._label = make_muted_label("")
+        self._label.setWordWrap(False)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget in (self._previous, self._label, self._next):
+            layout.addWidget(widget)
+        layout.addStretch()
+        self._previous.clicked.connect(self._go_back)
+        self._next.clicked.connect(self._go_forward)
+        self._describe()
+
+    def _go_back(self) -> None:
+        self._go_to(self._page - 1)
+
+    def _go_forward(self) -> None:
+        self._go_to(self._page + 1)
+
+    def _go_to(self, page: int) -> None:
+        self._page = page
+        self._describe()
+        self.page_changed.emit(page)
+
+    def _describe(self) -> None:
+        self._label.setText(f"Page {self._page + 1} of {self._page_count}")
+        self._previous.setEnabled(self._page > 0)
+        self._next.setEnabled(self._page < self._page_count - 1)
+
+
+def _page_button(text: str, name: str) -> QToolButton:
+    button = QToolButton()
+    button.setText(text)
+    button.setToolTip(name)
+    button.setAccessibleName(name)
+    button.setAutoRaise(True)
+    return button
+
+
+class _Side(QWidget):
+    """One side of an image file: its facts and its picture."""
+
+    def __init__(self, title: str, version: FileVersion, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._title = title
+        self._byte_size = version.size
+        self._file: ImageFile | None = None
+        self._canvas: ImageCanvas | None = None
+
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(4)
+        self._caption = make_muted_label("")
+        self._layout.addWidget(self._caption)
+        self._build_body(version.data)
+        self._layout.addStretch()
+
+    def _build_body(self, data: bytes | None) -> None:
+        if data is None:
+            self._describe(None)
+            self._layout.addWidget(make_muted_label("Too large to preview."))
+            return
+        image_file = ImageFile(data)
+        decoded = image_file.read_page()
+        self._describe(decoded)
+        if decoded is None:
+            self._layout.addWidget(make_muted_label("Can't show this file as an image."))
+            return
+        if image_file.page_count > 1:
+            self._add_pager(image_file)
+        self._canvas = ImageCanvas(decoded.picture)
+        self._canvas.setAccessibleName(f"{self._title} image")
+        self._layout.addWidget(self._canvas)
+        if image_file.is_animated:
+            self._play(image_file)
+
+    def _add_pager(self, image_file: ImageFile) -> None:
+        # Kept only here: the pages are read from it as they are asked for.
+        self._file = image_file
+        pager = _Pager(image_file.page_count)
+        pager.page_changed.connect(self._show_page)
+        self._layout.addWidget(pager)
+        self._unreadable = make_muted_label("Can't show this page.")
+        self._unreadable.hide()
+        self._layout.addWidget(self._unreadable)
+
+    def _play(self, image_file: ImageFile) -> None:
+        frames = image_file.frames()
+        first = frames.next_frame()
+        if first is not None:
+            _Player(frames, first.delay_ms, self._canvas)
+
+    def _show_page(self, page: int) -> None:
+        decoded = self._file.read_page(page)
+        self._describe(decoded)
+        self._unreadable.setVisible(decoded is None)
+        self._canvas.setVisible(decoded is not None)
+        if decoded is not None:
+            self._canvas.set_picture(decoded.picture)
+
+    def _describe(self, decoded) -> None:
+        facts = [self._title]
+        if decoded is not None:
+            facts.append(f"{decoded.real_size.width()} × {decoded.real_size.height()}")
+        facts.append(_format_size(self._byte_size))
+        self._caption.setText(" · ".join(facts))
+
+
 class ImagePreview(QWidget):
     """The sides of one image file, next to each other."""
 
@@ -137,29 +255,7 @@ class ImagePreview(QWidget):
         layout.setSpacing(16)
         for title, version in (("Before", versions.old), ("After", versions.new)):
             if version is not None:
-                layout.addLayout(_build_side(title, version), 1)
-
-
-def _build_side(title: str, version: FileVersion) -> QVBoxLayout:
-    decoded = decode_image(version.data) if version.data is not None else None
-    facts = [title]
-    if decoded is not None:
-        facts.append(f"{decoded.real_size.width()} × {decoded.real_size.height()}")
-    facts.append(_format_size(version.size))
-
-    side = QVBoxLayout()
-    side.setSpacing(4)
-    side.addWidget(make_muted_label(" · ".join(facts)))
-    if decoded is not None:
-        canvas = ImageCanvas(decoded.picture)
-        canvas.setAccessibleName(f"{title} image")
-        side.addWidget(canvas)
-    elif version.data is None:
-        side.addWidget(make_muted_label("Too large to preview."))
-    else:
-        side.addWidget(make_muted_label("Can't show this file as an image."))
-    side.addStretch()
-    return side
+                layout.addWidget(_Side(title, version), 1)
 
 
 def _format_size(size: int) -> str:
