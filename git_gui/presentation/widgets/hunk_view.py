@@ -45,12 +45,12 @@ def add_hunk_view(
     )
 
 
-def hide_hunks_if_collapsed(block_layout: QVBoxLayout) -> None:
-    """Hide the hunks of a file block whose chevron says collapsed.
+def hide_block_content_if_collapsed(block_layout: QVBoxLayout) -> None:
+    """Hide all below the header of a file block whose chevron says collapsed.
 
     A block can be collapsed while it is still a skeleton. The collapse hid
-    only what the block held then, and hunks realised into it afterwards show
-    by default, under a chevron that says they are hidden.
+    only what the block held then, and what is realised into it afterwards
+    shows by default, under a chevron that says it is hidden.
     """
     frame = block_layout.parentWidget()
     toggle = frame.findChild(_CollapseToggle) if frame is not None else None

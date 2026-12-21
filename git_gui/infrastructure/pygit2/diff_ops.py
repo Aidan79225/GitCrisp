@@ -9,6 +9,8 @@ from git_gui.domain.entities import (
     WORKING_TREE_OID,
     FileDelta,
     FileStatus,
+    FileVersion,
+    FileVersions,
     Hunk,
     StagingState,
 )
@@ -58,6 +60,29 @@ class DiffOps:
                 return _synthesise_untracked_hunk(self._repo.workdir, path)
             return []
         return _hunks_for_path(self._diff_against_parent(oid), path)
+
+    def get_file_versions(self, oid: str, path: str, max_bytes: int) -> FileVersions:
+        """The bytes of *path* before and after the commit, up to *max_bytes* a side."""
+        old = new = None
+        # A type change is a deletion and an addition of the one path, so each
+        # side may come from a different delta.
+        for delta in self._diff_against_parent(oid).deltas:
+            if path not in (delta.new_file.path, delta.old_file.path):
+                continue
+            if delta.status != pygit2.GIT_DELTA_ADDED:
+                old = self._file_version(delta.old_file, max_bytes) or old
+            if delta.status != pygit2.GIT_DELTA_DELETED:
+                new = self._file_version(delta.new_file, max_bytes) or new
+        return FileVersions(old=old, new=new)
+
+    def _file_version(self, side: pygit2.DiffFile, max_bytes: int) -> FileVersion | None:
+        # A submodule's id names a commit of another repository, not a file.
+        if side.mode == pygit2.GIT_FILEMODE_COMMIT:
+            return None
+        # Indexing, not get(): a blob missing from a partial clone must raise
+        # rather than read as a file that was never there.
+        blob = self._repo[side.id]
+        return FileVersion(size=blob.size, data=blob.data if blob.size <= max_bytes else None)
 
     def get_working_tree_diff_map(
         self, paths: list[str] | None = None

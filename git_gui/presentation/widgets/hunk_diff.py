@@ -32,7 +32,7 @@ from git_gui.presentation.widgets.diff_block import (
     make_skeleton_container,
     make_syntax_formats,
 )
-from git_gui.presentation.widgets.hunk_view import add_hunk_view, hide_hunks_if_collapsed
+from git_gui.presentation.widgets.hunk_view import add_hunk_view, hide_block_content_if_collapsed
 from git_gui.presentation.widgets.shared_hscroll import SharedHScroll
 from git_gui.presentation.widgets.viewport_block_loader import (
     BlockRef,
@@ -341,7 +341,7 @@ class HunkDiffWidget(QWidget):
             entry.get(StagingState.STAGED, []),
             entry.get(StagingState.UNSTAGED, []),
         )
-        hide_hunks_if_collapsed(inner)
+        hide_block_content_if_collapsed(inner)
         self._hscroll_sync.refresh_later()
 
     def _render_sync(self) -> None:

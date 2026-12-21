@@ -290,3 +290,19 @@ class Worktree:
     # True when nothing is checked out at *path* on this machine: the worktree
     # was added from another machine or container, or its folder was deleted.
     is_missing: bool = False
+
+
+@dataclass(frozen=True)
+class FileVersion:
+    """One side of a changed file."""
+
+    size: int
+    data: bytes | None  # None when the file is larger than the reader was asked for
+
+
+@dataclass(frozen=True)
+class FileVersions:
+    """A file before and after a commit; a side is None where there is no file."""
+
+    old: FileVersion | None
+    new: FileVersion | None
