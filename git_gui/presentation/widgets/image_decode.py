@@ -40,6 +40,12 @@ class _Reader:
         self.format = detected if detected in _FORMATS else None
         self.qt = QImageReader(self._buffer, detected) if self.format else None
 
+    def __del__(self) -> None:
+        # The reader's format handler still uses the buffer while it closes, and
+        # Python would free the buffer first, being the older attribute: a crash
+        # on Linux and macOS.
+        self.qt = None
+
     def read(self) -> DecodedImage | None:
         """The image the reader stands on, turned upright and no larger than needed."""
         reader = self.qt
