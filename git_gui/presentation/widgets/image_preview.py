@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
-from PySide6.QtCore import QRect, QSize
+from PySide6.QtCore import QObject, QRect, QSize, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QSizePolicy,
     QStyle,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
 from git_gui.domain.entities import FileVersion, FileVersions
 from git_gui.presentation.theme import ColorRole, get_theme_manager
 from git_gui.presentation.widgets.diff_block import make_block_notice, make_muted_label
-from git_gui.presentation.widgets.image_decode import ImageFile
+from git_gui.presentation.widgets.image_decode import FrameSequence, ImageFile
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _MAX_SHOWN_HEIGHT = 320
@@ -41,12 +42,22 @@ class ImageCanvas(QWidget):
     view sideways, and sets its height to what the fitted picture needs.
     """
 
+    shown_changed = Signal(bool)  # whether it is on screen now
+
     def __init__(self, image: QImage, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._image = image
         self._width_fitted_to: int | None = None
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setFixedHeight(min(image.height(), _MAX_SHOWN_HEIGHT))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.shown_changed.emit(True)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self.shown_changed.emit(False)
 
     def picture(self) -> QImage:
         return self._image
@@ -96,6 +107,85 @@ class ImageCanvas(QWidget):
                 painter.fillRect(QRect(x, y, _CHECKER, _CHECKER) & target, square_color)
 
 
+class _Player(QObject):
+    """Plays an animation on a canvas for as long as the canvas is shown."""
+
+    def __init__(self, frames: FrameSequence, delay_ms: int, canvas: ImageCanvas) -> None:
+        super().__init__(canvas)
+        self._frames = frames
+        self._delay_ms = delay_ms
+        self._canvas = canvas
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._advance)
+        canvas.shown_changed.connect(self._set_playing)
+        self._set_playing(canvas.isVisible())
+
+    def _set_playing(self, playing: bool) -> None:
+        if playing:
+            self._timer.start(self._delay_ms)
+        else:
+            self._timer.stop()
+
+    def _advance(self) -> None:
+        # Scrolled out of sight is not hidden: keep time, but decode nothing.
+        if not self._canvas.visibleRegion().isEmpty():
+            frame = self._frames.next_frame()
+            if frame is None:
+                return
+            self._canvas.set_picture(frame.picture)
+            self._delay_ms = frame.delay_ms
+        self._timer.start(self._delay_ms)
+
+
+class _Pager(QWidget):
+    """Previous and next buttons around "Page n of m"."""
+
+    page_changed = Signal(int)
+
+    def __init__(self, page_count: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._page_count = page_count
+        self._page = 0
+        self._previous = _page_button("‹", "Previous page")
+        self._next = _page_button("›", "Next page")
+        self._label = make_muted_label("")
+        self._label.setWordWrap(False)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget in (self._previous, self._label, self._next):
+            layout.addWidget(widget)
+        layout.addStretch()
+        self._previous.clicked.connect(self._go_back)
+        self._next.clicked.connect(self._go_forward)
+        self._describe()
+
+    def _go_back(self) -> None:
+        self._go_to(self._page - 1)
+
+    def _go_forward(self) -> None:
+        self._go_to(self._page + 1)
+
+    def _go_to(self, page: int) -> None:
+        self._page = page
+        self._describe()
+        self.page_changed.emit(page)
+
+    def _describe(self) -> None:
+        self._label.setText(f"Page {self._page + 1} of {self._page_count}")
+        self._previous.setEnabled(self._page > 0)
+        self._next.setEnabled(self._page < self._page_count - 1)
+
+
+def _page_button(text: str, name: str) -> QToolButton:
+    button = QToolButton()
+    button.setText(text)
+    button.setToolTip(name)
+    button.setAccessibleName(name)
+    button.setAutoRaise(True)
+    return button
+
+
 class _Side(QWidget):
     """One side of an image file: its facts and its picture."""
 
@@ -103,6 +193,7 @@ class _Side(QWidget):
         super().__init__(parent)
         self._title = title
         self._byte_size = version.size
+        self._file: ImageFile | None = None
         self._canvas: ImageCanvas | None = None
 
         self._layout = QVBoxLayout(self)
@@ -124,9 +215,37 @@ class _Side(QWidget):
         if decoded is None:
             self._layout.addWidget(make_muted_label("Can't show this file as an image."))
             return
+        if image_file.page_count > 1:
+            self._add_pager(image_file)
         self._canvas = ImageCanvas(decoded.picture)
         self._canvas.setAccessibleName(f"{self._title} image")
         self._layout.addWidget(self._canvas)
+        if image_file.is_animated:
+            self._play(image_file)
+
+    def _add_pager(self, image_file: ImageFile) -> None:
+        # Kept only here: the pages are read from it as they are asked for.
+        self._file = image_file
+        pager = _Pager(image_file.page_count)
+        pager.page_changed.connect(self._show_page)
+        self._layout.addWidget(pager)
+        self._unreadable = make_muted_label("Can't show this page.")
+        self._unreadable.hide()
+        self._layout.addWidget(self._unreadable)
+
+    def _play(self, image_file: ImageFile) -> None:
+        frames = image_file.frames()
+        first = frames.next_frame()
+        if first is not None:
+            _Player(frames, first.delay_ms, self._canvas)
+
+    def _show_page(self, page: int) -> None:
+        decoded = self._file.read_page(page)
+        self._describe(decoded)
+        self._unreadable.setVisible(decoded is None)
+        self._canvas.setVisible(decoded is not None)
+        if decoded is not None:
+            self._canvas.set_picture(decoded.picture)
 
     def _describe(self, decoded) -> None:
         facts = [self._title]
