@@ -9,6 +9,7 @@ from git_gui.domain.entities import (
     Commit,
     CommitStat,
     FileStatus,
+    FileVersions,
     Hunk,
     LocalBranchInfo,
     MergeAnalysisResult,
@@ -115,6 +116,14 @@ class GetFileDiff:
 
     def execute(self, oid: str, path: str) -> list[Hunk]:
         return self._reader.get_file_diff(oid, path)
+
+
+class GetFileVersions:
+    def __init__(self, reader: IRepositoryReader) -> None:
+        self._reader = reader
+
+    def execute(self, oid: str, path: str, max_bytes: int) -> FileVersions:
+        return self._reader.get_file_versions(oid, path, max_bytes)
 
 
 class GetStagedDiff:
