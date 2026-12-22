@@ -18,7 +18,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QVBoxLayout, QWidget
 
 from git_gui.presentation.widgets.diff_block import make_diff_unavailable_notice
-from git_gui.presentation.widgets.hunk_view import hide_hunks_if_collapsed
+from git_gui.presentation.widgets.hunk_view import hide_block_content_if_collapsed
 
 # A file's block: its path, its frame, the layout hunks go into, and the
 # skeleton standing in for them until it is realised.
@@ -185,7 +185,7 @@ def _show_diff_unavailable(inner: QVBoxLayout, skeleton: QWidget | None) -> None
         inner.removeWidget(skeleton)
         skeleton.deleteLater()
     inner.addWidget(make_diff_unavailable_notice())
-    hide_hunks_if_collapsed(inner)
+    hide_block_content_if_collapsed(inner)
 
 
 def _show_what_was_added(inner: QVBoxLayout) -> None:

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from unittest.mock import MagicMock, patch
+
 import pytest
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QLabel, QWidget
 
-from git_gui.domain.entities import FileVersion, FileVersions
+from git_gui.domain.entities import Commit, FileStatus, FileVersion, FileVersions
+from git_gui.presentation.widgets.diff import DiffWidget
 from git_gui.presentation.widgets.image_decode import ImageFile
 from git_gui.presentation.widgets.image_preview import (
     MAX_IMAGE_BYTES,
     ImageCanvas,
+    ImagePreview,
     is_image_path,
     make_image_preview,
 )
@@ -158,3 +163,122 @@ def test_the_canvas_does_not_demand_the_width_of_its_picture(qtbot):
     qtbot.addWidget(canvas)
 
     assert canvas.minimumSizeHint().width() < 100
+
+
+# ── in the commit view ────────────────────────────────────────────────
+
+
+def _queries(path: str):
+    queries = MagicMock()
+    queries.get_commit_detail.execute.return_value = Commit(
+        oid="abc123",
+        message="Add a picture\n",
+        author="Test Author",
+        timestamp=datetime(2025, 1, 1),
+        parents=[],
+    )
+    queries.get_branches.execute.return_value = []
+    queries.get_commit_files.execute.return_value = [
+        FileStatus(path=path, status="staged", delta="added")
+    ]
+    queries.list_submodules.execute.return_value = []
+    queries.get_commit_diff_map.execute.return_value = {path: []}
+    queries.get_file_diff.execute.return_value = []
+    queries.get_file_versions.execute.return_value = FileVersions(
+        None, _version(_image_bytes(8, 4))
+    )
+    return queries
+
+
+def _commit_view(qtbot, queries) -> DiffWidget:
+    widget = DiffWidget(queries, MagicMock())
+    qtbot.addWidget(widget)
+    widget.resize(600, 800)
+    widget.show()
+    widget.load_commit("abc123")
+    return widget
+
+
+def test_the_commit_view_shows_an_image_file_as_a_picture(qtbot):
+    queries = _queries("logo.png")
+    widget = _commit_view(qtbot, queries)
+
+    qtbot.waitUntil(lambda: bool(widget.findChildren(ImagePreview)))
+    queries.get_file_versions.execute.assert_called_with("abc123", "logo.png", MAX_IMAGE_BYTES)
+
+
+def test_selecting_an_image_in_the_file_list_shows_its_picture(qtbot):
+    queries = _queries("logo.png")
+    with patch("threading.Thread"):
+        widget = _commit_view(qtbot, queries)
+
+    widget._render_single_file("logo.png", [])
+
+    assert widget._diff_container.findChildren(ImagePreview)
+
+
+def test_other_files_are_not_read_for_a_preview(qtbot):
+    queries = _queries("main.py")
+    widget = _commit_view(qtbot, queries)
+
+    widget._render_single_file("main.py", [])
+
+    queries.get_file_versions.execute.assert_not_called()
+    assert not widget.findChildren(ImagePreview)
+
+
+def test_an_image_that_cannot_be_read_says_so(qtbot):
+    queries = _queries("logo.png")
+    queries.get_file_versions.execute.side_effect = KeyError("missing blob")
+    with patch("threading.Thread"):
+        widget = _commit_view(qtbot, queries)
+
+    widget._render_single_file("logo.png", [])
+
+    assert "Image could not be loaded." in _texts(widget._diff_container)
+
+
+def test_collapsing_the_file_hides_its_picture(qtbot):
+    from git_gui.presentation.widgets._collapse_toggle import _CollapseToggle
+
+    queries = _queries("logo.png")
+    with patch("threading.Thread"):
+        widget = _commit_view(qtbot, queries)
+    widget._render_single_file("logo.png", [])
+
+    block = widget._diff_layout.itemAt(0).widget()  # older blocks await deletion
+    qtbot.mouseClick(block.findChild(_CollapseToggle), Qt.LeftButton)
+
+    assert block.findChild(ImagePreview).isHidden()
+
+
+@pytest.mark.parametrize("height", [580, 582, 584])
+def test_the_picture_settles_where_it_decides_whether_the_view_scrolls(qtbot, height):
+    """A taller picture brings the scrollbar, which narrows and so shortens it."""
+    queries = _queries("shot.png")
+    queries.get_file_versions.execute.return_value = FileVersions(
+        None, _version(_image_bytes(1600, 900))
+    )
+    with patch("threading.Thread"):
+        widget = _commit_view(qtbot, queries)
+    widget.resize(520, height)
+    widget._render_single_file("shot.png", [])
+    canvas = widget._diff_container.findChild(ImageCanvas)
+
+    qtbot.wait(200)
+    seen = set()
+    for _ in range(50):
+        qtbot.wait(2)
+        seen.add(canvas.height())
+
+    assert len(seen) == 1
+
+
+def test_the_format_is_taken_from_the_content_not_the_name(qtbot):
+    queries = _queries("photo.jpg")  # and the bytes are a PNG
+    with patch("threading.Thread"):
+        widget = _commit_view(qtbot, queries)
+
+    widget._render_single_file("photo.jpg", [])
+
+    assert widget._diff_container.findChildren(ImageCanvas)

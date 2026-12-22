@@ -38,7 +38,13 @@ from git_gui.presentation.widgets.diff_block import (
     use_code_font,
 )
 from git_gui.presentation.widgets.file_navigator import FileNavigatorWidget
-from git_gui.presentation.widgets.hunk_view import add_hunk_view, hide_hunks_if_collapsed
+from git_gui.presentation.widgets.hunk_view import add_hunk_view, hide_block_content_if_collapsed
+from git_gui.presentation.widgets.image_preview import (
+    MAX_IMAGE_BYTES,
+    is_image_path,
+    make_image_preview,
+    make_image_unavailable_notice,
+)
 from git_gui.presentation.widgets.shared_hscroll import SharedHScroll
 from git_gui.presentation.widgets.viewport_block_loader import (
     BlockRef,
@@ -477,6 +483,26 @@ class DiffWidget(QWidget):
         frame.setProperty("file_path", path)
         return frame, inner
 
+    def _add_image_preview(self, inner: QVBoxLayout, path: str) -> None:
+        """Show an image file of the current commit as a picture, above its hunks."""
+        try:
+            versions = self._queries.get_file_versions.execute(
+                self._current_oid, path, MAX_IMAGE_BYTES
+            )
+        except Exception:
+            logger.warning("Failed to read the image %r", path, exc_info=True)
+            inner.addWidget(make_image_unavailable_notice())
+            return
+        preview = make_image_preview(versions)
+        if preview is not None:
+            inner.addWidget(preview)
+
+    def _fill_block(self, inner: QVBoxLayout, path: str, hunks) -> None:
+        """Give a file's block what it shows: a picture, for an image, and its hunks."""
+        if is_image_path(path):
+            self._add_image_preview(inner, path)
+        self._add_hunks(inner, path, hunks)
+
     def _add_hunks(self, inner: QVBoxLayout, path: str, hunks) -> None:
         on_click = self._submodule_opener(path)
         for hunk in hunks:
@@ -492,7 +518,7 @@ class DiffWidget(QWidget):
     def _build_file_block(self, path: str, hunks) -> QFrame:
         """Build and return a bordered QFrame containing a file header and per-hunk widgets."""
         frame, inner = self._make_block(path)
-        self._add_hunks(inner, path, hunks)
+        self._fill_block(inner, path, hunks)
         return frame
 
     def _build_skeleton_block(self, path: str):
@@ -513,8 +539,8 @@ class DiffWidget(QWidget):
         if skeleton is not None:
             inner.removeWidget(skeleton)
             skeleton.deleteLater()
-        self._add_hunks(inner, path, hunks)
-        hide_hunks_if_collapsed(inner)
+        self._fill_block(inner, path, hunks)
+        hide_block_content_if_collapsed(inner)
         self._hscroll_sync.refresh_later()
 
     def _on_file_selected(self, index) -> None:
