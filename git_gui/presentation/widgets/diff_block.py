@@ -799,8 +799,24 @@ def make_overflow_notice(hidden: int) -> QLabel:
     return label
 
 
-def _diff_unavailable_style() -> str:
+def _muted_style() -> str:
     return f"color: {get_theme_manager().current.colors.on_surface_variant};"
+
+
+def make_muted_label(text: str) -> QLabel:
+    """A word-wrapped line of secondary text that follows the theme."""
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet(_muted_style())
+    connect_widget(label, rebuild=lambda: label.setStyleSheet(_muted_style()))
+    return label
+
+
+def make_block_notice(text: str) -> QLabel:
+    """A muted line standing in a file block for content that is not coming."""
+    label = make_muted_label(text)
+    label.setContentsMargins(8, 6, 8, 6)
+    return label
 
 
 def make_diff_unavailable_notice() -> QLabel:
@@ -809,12 +825,7 @@ def make_diff_unavailable_notice() -> QLabel:
     The skeleton promises a diff; this is what a block shows once the fetch
     has answered without one, so the bars do not wait for it forever.
     """
-    label = QLabel("Diff could not be loaded.")
-    label.setWordWrap(True)
-    label.setContentsMargins(8, 6, 8, 6)
-    label.setStyleSheet(_diff_unavailable_style())
-    connect_widget(label, rebuild=lambda: label.setStyleSheet(_diff_unavailable_style()))
-    return label
+    return make_block_notice("Diff could not be loaded.")
 
 
 _SKELETON_BAR_COUNT = 4
