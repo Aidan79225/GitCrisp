@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QLabel, QToolButton
 
 from git_gui.domain.entities import FileVersion, FileVersions
 from git_gui.presentation.widgets.image_decode import ImageFile
-from git_gui.presentation.widgets.image_preview import ImageCanvas, make_image_preview
+from git_gui.presentation.widgets.image_preview import ImageCanvas, _Player, make_image_preview
 from tests.presentation.widgets.image_bytes import gif_bytes, tiff_bytes, webp_bytes
 
 _RED, _BLUE = "#ff0000", "#0000ff"
@@ -129,3 +129,15 @@ def test_a_page_that_cannot_be_read_says_so(qtbot):
     previous.click()
 
     assert not preview.findChild(ImageCanvas).isHidden()
+
+
+def test_an_animation_given_a_canvas_already_on_screen_plays(qtbot):
+    frames = ImageFile(gif_bytes([0, 1])).frames()
+    first = frames.next_frame()
+    canvas = ImageCanvas(first.picture)
+    qtbot.addWidget(canvas)
+    canvas.show()
+
+    _Player(frames, first.delay_ms, canvas)
+
+    qtbot.waitUntil(lambda: _color(canvas) == _BLUE)

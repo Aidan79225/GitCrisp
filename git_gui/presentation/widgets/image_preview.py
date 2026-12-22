@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
-from PySide6.QtCore import QEvent, QObject, QRect, QSize, QTimer, Signal
+from PySide6.QtCore import QObject, QRect, QSize, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -42,12 +42,22 @@ class ImageCanvas(QWidget):
     view sideways, and sets its height to what the fitted picture needs.
     """
 
+    shown_changed = Signal(bool)  # whether it is on screen now
+
     def __init__(self, image: QImage, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._image = image
         self._width_fitted_to: int | None = None
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setFixedHeight(min(image.height(), _MAX_SHOWN_HEIGHT))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.shown_changed.emit(True)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self.shown_changed.emit(False)
 
     def picture(self) -> QImage:
         return self._image
@@ -108,14 +118,14 @@ class _Player(QObject):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._advance)
-        canvas.installEventFilter(self)
+        canvas.shown_changed.connect(self._set_playing)
+        self._set_playing(canvas.isVisible())
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if event.type() == QEvent.Show:
+    def _set_playing(self, playing: bool) -> None:
+        if playing:
             self._timer.start(self._delay_ms)
-        elif event.type() == QEvent.Hide:
+        else:
             self._timer.stop()
-        return False
 
     def _advance(self) -> None:
         # Scrolled out of sight is not hidden: keep time, but decode nothing.
