@@ -76,6 +76,7 @@ from git_gui.application.queries import (
     GetCommitStats,
     GetFileDiff,
     GetFileHistory,
+    GetFileVersions,
     GetHeadOid,
     GetIdentity,
     GetMergeAnalysis,
@@ -114,6 +115,7 @@ class QueryBus:
     get_commit_stats: GetCommitStats
     get_commit_files: GetCommitFiles
     get_file_diff: GetFileDiff
+    get_file_versions: GetFileVersions
     get_staged_diff: GetStagedDiff
     get_working_tree: GetWorkingTree
     get_commit_detail: GetCommitDetail
@@ -151,6 +153,7 @@ class QueryBus:
             get_commit_stats=GetCommitStats(reader),
             get_commit_files=GetCommitFiles(reader),
             get_file_diff=GetFileDiff(reader),
+            get_file_versions=GetFileVersions(reader),
             get_staged_diff=GetStagedDiff(reader),
             get_working_tree=GetWorkingTree(reader),
             get_commit_detail=GetCommitDetail(reader),
