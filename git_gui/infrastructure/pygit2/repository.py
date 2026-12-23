@@ -12,6 +12,7 @@ from git_gui.infrastructure.pygit2.blame_ops import BlameOps
 from git_gui.infrastructure.pygit2.branch_ops import BranchOps
 from git_gui.infrastructure.pygit2.commit_ops import CommitOps
 from git_gui.infrastructure.pygit2.diff_ops import DiffOps
+from git_gui.infrastructure.pygit2.forecast_ops import ForecastOps
 from git_gui.infrastructure.pygit2.merge_rebase_ops import MergeRebaseOps
 from git_gui.infrastructure.pygit2.reflog_ops import ReflogOps
 from git_gui.infrastructure.pygit2.remote_ops import RemoteOps
@@ -28,6 +29,7 @@ class Pygit2Repository(
     BranchOps,
     CommitOps,
     DiffOps,
+    ForecastOps,
     StageOps,
     TagOps,
     StashOps,
