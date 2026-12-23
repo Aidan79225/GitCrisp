@@ -120,6 +120,9 @@ class HunkDiffWidget(QWidget):
         # A slower load of the same file would pass the path check, and put its
         # older hunks over the newer load's.
         self._file_load_generation = 0
+        # The old file can still be scrolled while the new one loads, so the bar
+        # is reset when the new one is drawn, not when it is asked for.
+        self._next_file_starts_at_left = False
 
         # Lazy loading — initialized after scroll area is created (see below)
         self._loader: ViewportBlockLoader | None = None
@@ -162,6 +165,8 @@ class HunkDiffWidget(QWidget):
             self.clear()
 
     def load_file(self, path: str) -> None:
+        if path != self._current_path:  # not a reload, which keeps its place
+            self._next_file_starts_at_left = True
         self._current_path = path
         self._all_paths = None
         self._fetch_and_render()
@@ -181,6 +186,8 @@ class HunkDiffWidget(QWidget):
             self._clear_layout()
             return
 
+        # The skeletons empty the bar only if a re-measure runs before the diffs arrive.
+        self._hscroll_sync.reset()
         self._clear_for_redraw()
 
         shown = paths[:MAX_AGGREGATE_FILE_BLOCKS]
@@ -359,6 +366,9 @@ class HunkDiffWidget(QWidget):
 
     def _show_file(self, path: str, staged_hunks: list[Hunk], unstaged_hunks: list[Hunk]) -> None:
         """Lay out the single-file view: one block holding all of the file's hunks."""
+        if self._next_file_starts_at_left:
+            self._next_file_starts_at_left = False
+            self._hscroll_sync.reset()
         frame, inner = self._make_file_block(path)
         self._add_file_hunks(inner, path, staged_hunks, unstaged_hunks)
         self._layout.addWidget(frame)

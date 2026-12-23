@@ -73,6 +73,10 @@ class SharedHScroll(QObject):
         # An editor built since the bar last moved is still at its left edge.
         self._move_editors(self._bar.value())
 
+    def reset(self) -> None:
+        """Go back to the left edge, for a pane about to show something else."""
+        self._bar.setValue(0)
+
     def _move_editors(self, value: int) -> None:
         """Put every editor at *value*; one with shorter lines stops at its end.
 
