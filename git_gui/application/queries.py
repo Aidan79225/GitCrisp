@@ -8,6 +8,7 @@ from git_gui.domain.entities import (
     Branch,
     Commit,
     CommitStat,
+    ConflictForecast,
     FileStatus,
     FileVersions,
     Hunk,
@@ -316,3 +317,11 @@ class RemoteDefaultBranches:
 
     def execute(self) -> dict[str, str]:
         return self._reader.remote_default_branches()
+
+
+class ForecastMerge:
+    def __init__(self, reader: IRepositoryReader) -> None:
+        self._reader = reader
+
+    def execute(self, target_oid: str, target_label: str) -> ConflictForecast:
+        return self._reader.forecast_merge(target_oid, target_label)

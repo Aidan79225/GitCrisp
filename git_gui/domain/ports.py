@@ -9,6 +9,7 @@ from git_gui.domain.entities import (
     Branch,
     Commit,
     CommitStat,
+    ConflictForecast,
     FileStatus,
     FileVersions,
     Hunk,
@@ -65,6 +66,13 @@ class IRepositoryReader(Protocol):
     def is_dirty(self) -> bool: ...
     def get_head_oid(self) -> str | None: ...
     def get_tags(self) -> list[Tag]: ...
+    def forecast_merge(self, target_oid: str, target_label: str) -> ConflictForecast:
+        """The conflicts merging *target_oid* into HEAD would hit.
+
+        It changes nothing in the repository and may be called off the GUI
+        thread.
+        """
+
     def get_remote_tags(self, remote: str) -> list[str]:
         """Names of the tags on *remote*.
 
