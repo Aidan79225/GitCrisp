@@ -156,6 +156,11 @@ Rules that follow:
 - Rebase, cherry-pick and revert really run through the `git` program, whose
   rename handling, merge drivers and remembered resolutions (rerere) can differ.
   Their wording is "expected"; merge says "will".
+- When both branches hold commits that change no file, `git rev-list` takes them
+  for the same patch, so the "21 of 22" count can come out short. The stopping
+  commit and its files are still right.
+- With `rebase.rebaseMerges` set, git rebuilds merge commits, which the forecast
+  leaves out, so the stop can differ.
 
 ## Layers
 
