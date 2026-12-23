@@ -108,12 +108,16 @@ A late answer is ignored.
 ### If something changes during the check
 
 The window stays usable while a check runs, so the user can check out another
-branch before the answer arrives. The current branch, its commit and the target
-commit are noted at the click. If any of them differs when the operation is about
+branch before the answer arrives. The current branch, its commit, the target
+commit and the repository's state are noted at the click. If any of them differs when the operation is about
 to start, after a clean check or after "anyway", it is skipped and a log line
 says why. A rebase must never start by itself on a branch the user did not mean.
 A merge follows the same rule when its dialog is accepted. Switching repository
 skips the operation with the existing message.
+
+If another dialog is open when the answer arrives, the operation is skipped with
+a log line. Run under an open interactive rebase, a cherry-pick would be lost: the
+rebase replays the list it read before the pick.
 
 ### Alongside other operations
 

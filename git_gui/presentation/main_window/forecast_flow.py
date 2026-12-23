@@ -9,7 +9,7 @@ from functools import partial
 from typing import NamedTuple
 
 from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QApplication, QDialog
 from shiboken6 import isValid
 
 from git_gui.domain.entities import ConflictForecast, RepoState
@@ -114,7 +114,11 @@ class ForecastFlowMixin(AskedRepoGuardMixin):
                 failure = None
 
         QTimer.singleShot(int(FORECAST_SECONDS * 1000), signals, signals.give_up)
-        self._forecast_runner(delete_when_done(signals, _worker))
+        try:
+            self._forecast_runner(delete_when_done(signals, _worker))
+        except Exception:
+            signals.deleteLater()  # disarms the timer: the caller reports this
+            raise
 
     def _position(self, queries: QueryBus, target_oid: str | None) -> RepoPosition:
         repo = queries.get_repo_state.execute()
@@ -143,31 +147,37 @@ class ForecastFlowMixin(AskedRepoGuardMixin):
         click, a *resolve_target* that gives None must have said why.
         """
         if self._checking:
-            self._log_panel.expand()
-            self._log_panel.log_error(f"{op_name} — skipped: another check is still running.")
+            self._log_skipped(op_name, "another check is still running.")
             return
         queries, commands = self._queries, self._commands
+
+        def moved() -> bool:
+            """Whether the click no longer means what it did, logging why if so."""
+            if self._repo_switched_while_asking(commands, op_name):
+                return True
+            if self._position(queries, resolve_target()) == asked_at:
+                return False
+            self._log_skipped(op_name, "the repository changed during the check.")
+            return True
 
         def answer(result: ConflictForecast | None) -> None:
             # The window stays usable during the check, so it can be gone by now.
             if not isValid(self):
                 return
             try:
-                if self.statusBar().currentMessage() == _CHECKING:
-                    self._show_remote_op_status()
+                self._clear_checking_status()
+                # Running now would change the repo under what that dialog shows.
+                if QApplication.activeModalWidget() is not None:
+                    self._log_skipped(op_name, "another dialog was open when the check finished.")
+                    return
+                if moved():
+                    return
                 if result is None:
                     self._log_panel.expand()
                     self._log_panel.log(f"{op_name} — not checked for conflicts")
-                elif result.has_conflicts and not self._ask_anyway(title, action, result):
-                    return
-                if self._repo_switched_while_asking(commands, op_name):
-                    return
-                if self._position(queries, resolve_target()) != asked_at:
-                    self._log_panel.expand()
-                    self._log_panel.log_error(
-                        f"{op_name} — skipped: the branch changed during the check."
-                    )
-                    return
+                elif result.has_conflicts:
+                    if not self._ask_anyway(title, action, result) or moved():
+                        return
                 run(commands)
             except Exception as e:
                 self._log_check_error(op_name, e)
@@ -179,12 +189,18 @@ class ForecastFlowMixin(AskedRepoGuardMixin):
             if target_oid is None:
                 return
             asked_at = self._position(queries, target_oid)
+            self._checking = True
+            self.statusBar().showMessage(_CHECKING)
+            self._start_forecast(partial(forecast, queries, target_oid), answer)
         except Exception as e:
+            self._checking = False
+            self._clear_checking_status()
             self._log_check_error(op_name, e)
-            return
-        self._checking = True
-        self.statusBar().showMessage(_CHECKING)
-        self._start_forecast(partial(forecast, queries, target_oid), answer)
+
+    def _clear_checking_status(self) -> None:
+        # Left alone if someone else has set a message since.
+        if self.statusBar().currentMessage() == _CHECKING:
+            self._show_remote_op_status()
 
     def _ask_anyway(self, title: str, action: str, forecast: ConflictForecast) -> bool:
         """Whether the user wants to go ahead although *forecast* expects conflicts."""
@@ -196,6 +212,10 @@ class ForecastFlowMixin(AskedRepoGuardMixin):
                 dlg.deleteLater()
         # The window can be destroyed during exec().
         return accepted and isValid(self)
+
+    def _log_skipped(self, op_name: str, reason: str) -> None:
+        self._log_panel.expand()
+        self._log_panel.log_error(f"{op_name} — skipped: {reason}")
 
     def _log_check_error(self, op_name: str, error: Exception) -> None:
         self._log_panel.expand()
