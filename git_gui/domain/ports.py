@@ -35,6 +35,10 @@ class RemoteOperationCancelled(RuntimeError):
     remote's tags) was stopped by `IRepositoryWriter.cancel_remote_op`."""
 
 
+class ForecastTimedOut(RuntimeError):
+    """A conflict forecast ran out of the time it was given."""
+
+
 @runtime_checkable
 class IRepositoryReader(Protocol):
     def get_commits(
@@ -75,6 +79,14 @@ class IRepositoryReader(Protocol):
 
     def forecast_cherry_pick(self, oid: str) -> ConflictForecast: ...
     def forecast_revert(self, oid: str) -> ConflictForecast: ...
+    def forecast_rebase(
+        self, target_oid: str, target_label: str, max_seconds: float
+    ) -> ConflictForecast:
+        """Where rebasing HEAD onto *target_oid* would first stop.
+
+        Raises `ForecastTimedOut` when that takes longer than *max_seconds*.
+        """
+
     def get_remote_tags(self, remote: str) -> list[str]:
         """Names of the tags on *remote*.
 

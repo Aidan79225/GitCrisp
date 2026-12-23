@@ -341,3 +341,11 @@ class ForecastRevert:
 
     def execute(self, oid: str) -> ConflictForecast:
         return self._reader.forecast_revert(oid)
+
+
+class ForecastRebase:
+    def __init__(self, reader: IRepositoryReader) -> None:
+        self._reader = reader
+
+    def execute(self, target_oid: str, target_label: str, max_seconds: float) -> ConflictForecast:
+        return self._reader.forecast_rebase(target_oid, target_label, max_seconds)

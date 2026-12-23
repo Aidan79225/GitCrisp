@@ -7,11 +7,22 @@ repository and take only its path from the app's own.
 from __future__ import annotations
 
 import re
+import subprocess
+import time
+from dataclasses import replace
 
 import pygit2
 from pygit2.enums import FileMode
 
-from git_gui.domain.entities import ConflictForecast, ConflictKind, ForecastFile, Hunk
+from git_gui.domain.entities import (
+    ConflictForecast,
+    ConflictKind,
+    ForecastFile,
+    ForecastStop,
+    Hunk,
+)
+from git_gui.domain.ports import ForecastTimedOut
+from git_gui.infrastructure.git_process import git_failure_message, pinned_git_env, run_git_within
 from git_gui.infrastructure.pygit2._helpers import _empty_tree, conflict_hunks
 from git_gui.infrastructure.pygit2.scratch_repository import scratch_repository
 
@@ -25,12 +36,13 @@ _NEEDS_ESCAPE = re.compile(rf"^(?=<<<<<<<|=======|>>>>>>>|{_ESCAPE})", re.MULTIL
 
 
 class ForecastOps:
-    """Conflict forecasts for merge, cherry-pick and revert.
+    """Conflict forecasts for merge, cherry-pick, revert and rebase.
 
-    Mixin: relies on `self._repo` set up by the composite class.
+    Mixin: relies on `self._repo` and `_run_dir` set up by the composite class.
     """
 
     _repo: pygit2.Repository  # provided by the composite
+    _run_dir: str
 
     def forecast_merge(self, target_oid: str, target_label: str) -> ConflictForecast:
         with scratch_repository(self._repo.path) as repo:
@@ -51,6 +63,44 @@ class ForecastOps:
             label = f"before {_commit_label(commit)}"
             return _forecast_of(repo, index, _head_label(repo), label)
 
+    def forecast_rebase(
+        self, target_oid: str, target_label: str, max_seconds: float
+    ) -> ConflictForecast:
+        deadline = time.monotonic() + max_seconds
+        oids = self._commits_to_replay(target_oid, deadline)
+        with scratch_repository(self._repo.path) as repo:
+            tree = repo[target_oid].peel(pygit2.Tree)
+            for position, oid in enumerate(oids, start=1):
+                if time.monotonic() >= deadline:
+                    raise ForecastTimedOut(f"replayed {position - 1} of {len(oids)} commits")
+                commit = repo[oid].peel(pygit2.Commit)
+                index = _replay(repo, commit, tree)
+                if index.conflicts is not None:
+                    forecast = _forecast_of(repo, index, target_label, _commit_label(commit))
+                    stop = ForecastStop(oid, _subject(commit), position, len(oids))
+                    return replace(forecast, stop=stop)
+                tree = repo[index.write_tree(repo)].peel(pygit2.Tree)
+        return ConflictForecast()
+
+    def _commits_to_replay(self, target_oid: str, deadline: float) -> list[str]:
+        """The commits `git rebase` would pick onto *target_oid*, oldest first."""
+        # Not `_git_env`: it reads the app's repository for the ssh command,
+        # which this thread must not do and a local listing does not need.
+        env = pinned_git_env(git_dir=self._repo.path, work_tree=self._repo.workdir)
+        # Telling equal patches apart reads files, which a partial clone would
+        # download; a check uses no network and adds nothing.
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        argv = ["git", "rev-list", "--reverse", "--topo-order", "--right-only"]
+        argv += ["--cherry-pick", "--no-merges", f"{target_oid}...HEAD"]
+        try:
+            left = max(deadline - time.monotonic(), 0)
+            result = run_git_within(argv, cwd=self._run_dir, env=env, timeout=left)
+        except subprocess.TimeoutExpired as error:
+            raise ForecastTimedOut("git was still listing the commits") from error
+        if result.returncode != 0:
+            raise RuntimeError(git_failure_message(result))
+        return result.stdout.split()
+
 
 def _parent_tree(repo: pygit2.Repository, commit: pygit2.Commit) -> pygit2.Tree:
     """The first parent's tree, as `-m 1` picks it; empty for a root commit."""
@@ -68,9 +118,12 @@ def _head_label(repo: pygit2.Repository) -> str:
     return repo.head.shorthand
 
 
+def _subject(commit: pygit2.Commit) -> str:
+    return commit.message.strip().partition("\n")[0]
+
+
 def _commit_label(commit: pygit2.Commit) -> str:
-    subject = commit.message.strip().partition("\n")[0]
-    return f'{str(commit.id)[:7]} "{subject}"'
+    return f'{str(commit.id)[:7]} "{_subject(commit)}"'
 
 
 def _forecast_of(

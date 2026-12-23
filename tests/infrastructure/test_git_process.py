@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -13,6 +14,7 @@ from git_gui.infrastructure.git_process import (
     kill_git_tree,
     pinned_git_env,
     run_git,
+    run_git_within,
 )
 
 
@@ -63,3 +65,15 @@ def test_git_pinned_to_a_repository_reads_nothing_the_shell_points_elsewhere(mon
 
     assert [name for name in _ELSEWHERE_VARIABLES if name in env] == []
     assert (env["GIT_DIR"], env["GIT_WORK_TREE"]) == ("repo/.git", "repo")
+
+
+def test_run_git_within_stops_a_command_that_outlasts_its_timeout(tmp_path):
+    script = "import time; time.sleep(60)"
+    started = time.monotonic()
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_git_within(
+            [sys.executable, "-c", script], cwd=str(tmp_path), env=dict(os.environ), timeout=0.5
+        )
+
+    assert time.monotonic() - started < 30

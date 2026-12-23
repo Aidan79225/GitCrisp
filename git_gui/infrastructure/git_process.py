@@ -108,6 +108,33 @@ def run_git(
     )
 
 
+def run_git_within(
+    argv: Sequence[str], *, cwd: str, env: Mapping[str, str], timeout: float
+) -> subprocess.CompletedProcess[str]:
+    """`run_git`, stopping a git still running after *timeout* seconds.
+
+    Raises `subprocess.TimeoutExpired` then.
+    """
+    with subprocess.Popen(
+        list(argv),
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+        **git_popen_kwargs(),
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException:
+            # Not `proc.kill`, which leaves a launcher's child holding the pipes.
+            kill_git_tree(proc, force=True)
+            proc.communicate()
+            raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+
 def git_failure_message(result: subprocess.CompletedProcess[str]) -> str:
     """git's own explanation of a failed run: stderr, else stdout, else the exit code."""
     return (
