@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -11,7 +12,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from git_gui.domain.entities import MergeStrategy
+from git_gui.domain.entities import ConflictForecast, MergeStrategy
+from git_gui.presentation.widgets.conflict_list import ConflictList
 
 
 @dataclass
@@ -46,6 +48,12 @@ class MergeDialog(QDialog):
         self._analysis_label = QLabel(hint)
         self._analysis_label.setStyleSheet("font-style: italic; padding: 4px;")
         layout.addWidget(self._analysis_label)
+
+        self._forecast_label = QLabel()
+        self._forecast_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._forecast_label.setContentsMargins(4, 0, 4, 0)
+        self._forecast_label.hide()
+        layout.addWidget(self._forecast_label)
 
         # Strategy radios
         self._radio_no_ff = QRadioButton("No fast-forward (--no-ff)")
@@ -83,6 +91,47 @@ class MergeDialog(QDialog):
         layout.addWidget(self._buttons)
 
         self._on_strategy_changed()
+
+    def show_checking(self) -> None:
+        self._forecast_label.setText("Checking for conflicts…")
+        self._forecast_label.show()
+
+    def show_forecast(self, forecast: ConflictForecast | None) -> None:
+        """What the check found; None means it could not tell."""
+        if forecast is None:
+            text = "Could not check for conflicts"
+        elif not forecast.has_conflicts:
+            text = "No conflicts expected"
+        else:
+            count = len(forecast.files)
+            text = f"⚠ {count} file{'s' if count != 1 else ''} will conflict"
+            self._list_conflicts(forecast)
+        self._forecast_label.setText(text)
+
+    def _list_conflicts(self, forecast: ConflictForecast) -> None:
+        layout = self.layout()
+        below_headline = layout.indexOf(self._forecast_label) + 1
+        layout.insertWidget(below_headline, ConflictList(forecast.files), 1)
+
+        merge = self._buttons.button(QDialogButtonBox.Ok)
+        merge.setText("Merge anyway")
+        # Enter must not turn into going ahead, as in ConflictDialog.
+        merge.setAutoDefault(False)
+        self._buttons.button(QDialogButtonBox.Cancel).setDefault(True)
+        self._grow_within_screen()
+
+    def _grow_within_screen(self) -> None:
+        screen = self.screen().availableGeometry()
+        frame_width = self.frameGeometry().width() - self.width()
+        frame_height = self.frameGeometry().height() - self.height()
+        width = min(max(self.width(), 640), screen.width() - frame_width)
+        height = min(self.height() + 240, screen.height() - frame_height)
+        self.resize(width, height)
+        # A dialog not yet shown is still to be centred on the window.
+        if self.isVisible():
+            right = screen.x() + screen.width() - width - frame_width
+            bottom = screen.y() + screen.height() - height - frame_height
+            self.move(max(screen.x(), min(self.x(), right)), max(screen.y(), min(self.y(), bottom)))
 
     def _will_create_merge_commit(self) -> bool:
         if self._radio_no_ff.isChecked():

@@ -1,7 +1,18 @@
 from __future__ import annotations
 
-from git_gui.domain.entities import MergeStrategy
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QPushButton
+
+from git_gui.domain.entities import (
+    ConflictForecast,
+    ConflictKind,
+    ForecastFile,
+    Hunk,
+    MergeStrategy,
+)
 from git_gui.presentation.dialogs.merge_dialog import MergeDialog
+from git_gui.presentation.widgets.conflict_list import ConflictList
 
 
 def test_default_strategy_is_no_ff(qtbot):
@@ -101,3 +112,74 @@ def test_result_value_allow_ff_cannot_ff(qtbot):
     result = dlg.result_value()
     assert result.strategy == MergeStrategy.ALLOW_FF
     assert result.message == "Merge msg"
+
+
+def _forecast(*paths: str) -> ConflictForecast:
+    return ConflictForecast(tuple(ForecastFile(p, ConflictKind.BINARY) for p in paths))
+
+
+def _checking_dialog(qtbot) -> MergeDialog:
+    dlg = MergeDialog("feature", "main", can_ff=False, default_message="msg")
+    qtbot.addWidget(dlg)
+    dlg.show_checking()
+    dlg.show()
+    return dlg
+
+
+def _merge_button(dlg: MergeDialog):
+    return dlg._buttons.button(QDialogButtonBox.Ok)
+
+
+@pytest.mark.parametrize(
+    ("files", "line"),
+    [(["a"], "⚠ 1 file will conflict"), (["a", "b"], "⚠ 2 files will conflict")],
+)
+def test_a_conflict_changes_the_merge_button(qtbot, files, line):
+    dlg = _checking_dialog(qtbot)
+    assert dlg._forecast_label.text() == "Checking for conflicts…"
+    height = dlg.height()
+    dlg.show_forecast(_forecast(*files))
+    assert dlg._forecast_label.text() == line
+    assert _merge_button(dlg).text() == "Merge anyway"
+    qtbot.waitUntil(dlg.findChild(ConflictList).isVisible)
+    screen = dlg.screen().availableGeometry()
+    assert height < dlg.height() <= screen.height()
+    assert dlg.width() <= screen.width()
+
+
+@pytest.mark.parametrize(
+    ("forecast", "line"),
+    [(None, "Could not check for conflicts"), (ConflictForecast(), "No conflicts expected")],
+)
+def test_a_failed_check_leaves_the_merge_button(qtbot, forecast, line):
+    dlg = _checking_dialog(qtbot)
+    size = dlg.size()
+    dlg.show_forecast(forecast)
+    assert dlg._forecast_label.text() == line
+    assert _merge_button(dlg).text() == "Merge"
+    assert dlg.size() == size
+
+
+@pytest.mark.parametrize(
+    ("forecast", "code"),
+    [(ConflictForecast(), QDialog.Accepted), (_forecast("a"), QDialog.Rejected)],
+    ids=["clean", "conflict"],
+)
+def test_return_merges_only_when_no_conflict_is_listed(qtbot, forecast, code):
+    dlg = _checking_dialog(qtbot)
+    dlg.show_forecast(forecast)
+    results = []
+    dlg.finished.connect(results.append)
+    qtbot.keyClick(dlg._radio_no_ff, Qt.Key_Return)
+    assert results == [code]
+
+
+def test_tab_goes_from_the_listed_conflicts_to_the_strategies(qtbot):
+    hunk = Hunk("@@ -1 +1 @@", [("+", "x")])
+    dlg = _checking_dialog(qtbot)
+    dlg.show_forecast(ConflictForecast((ForecastFile("a", ConflictKind.CONTENT, (hunk,)),)))
+    show = dlg.findChild(ConflictList).findChild(QPushButton)
+    qtbot.waitUntil(show.isVisible)
+    show.setFocus()
+    qtbot.keyClick(show, Qt.Key_Tab)
+    assert dlg.focusWidget() is dlg._radio_no_ff
