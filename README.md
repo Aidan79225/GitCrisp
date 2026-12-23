@@ -66,6 +66,7 @@ Every feature below is one of three things:
 - Cherry-pick / revert conflicts are surfaced by the existing conflict banner with Abort and Continue buttons
 
 ### Conflict Resolution
+- **Conflict forecast** — merge, rebase, cherry-pick and revert are tried in memory first, and the files expected to conflict are listed, with the clashing lines of text conflicts. A merge shows them in its dialog; the other three start by themselves unless a conflict is expected, and then ask first; if the check fails or takes over 3 seconds, they start anyway. A rebase names only the first commit it would stop at. Pull and interactive rebase are not checked
 - **Merge / rebase conflict banner** — visible in both the working tree and commit detail panels with Abort and Continue buttons
 - Conflict files marked with red "C" badge and sorted to top of the file list
 - Conflict hunks shown per conflict block (`<<<<<<<` to `>>>>>>>`) with ours/theirs coloring
@@ -169,7 +170,7 @@ git_gui/
 │                     #        list_local_branches_with_upstream, ...
 │
 ├── infrastructure/   # Adapters
-│   ├── pygit2/           # Pygit2Repository — composite of thirteen mixin modules
+│   ├── pygit2/           # Pygit2Repository — composite of fourteen mixin modules
 │   │   ├── repository.py     # Composite class (Pygit2Repository)
 │   │   ├── blame_ops.py      # Per-line blame
 │   │   ├── branch_ops.py     # Branch read/write
@@ -180,6 +181,7 @@ git_gui/
 │   │   ├── stash_ops.py      # Stash list/create/pop/apply/drop
 │   │   ├── merge_rebase_ops.py  # Merge / rebase / interactive / abort / continue
 │   │   ├── reflog_ops.py     # Reflog entries
+│   │   ├── forecast_ops.py   # Conflict forecast, tried in a scratch repository
 │   │   ├── remote_ops.py     # Remote list/add/remove/rename + push/pull/fetch
 │   │   ├── submodule_ops.py  # Submodule operations + gitdir helpers
 │   │   ├── worktree_ops.py   # Worktree list/add/lock/unlock

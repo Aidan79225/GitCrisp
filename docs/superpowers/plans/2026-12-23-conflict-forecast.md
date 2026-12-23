@@ -218,7 +218,7 @@ Also `test_a_clean_rebase_has_no_stop`, `test_a_merge_commit_in_the_branch_is_le
 - Consumes: `ForecastFile`, `ConflictKind`, `add_hunk_view`, `make_diff_formats`, `make_syntax_formats`.
 - Produces: `class ConflictList(QScrollArea)` with `__init__(self, files: Sequence[ForecastFile], parent: QWidget | None = None)`; `def conflict_summary(file: ForecastFile) -> str`.
 
-`conflict_summary`: `1 conflict` / `2 conflicts`; `deleted on one side, changed on the other`; `binary file changed on both sides`; `submodule changed on both sides`; `cannot be merged automatically`. Only `CONTENT` rows have a Show button, which reads Hide while open and whose accessible name is `Show conflicts in <path>`. Hunks are built on the first Show and then kept.
+`conflict_summary`: `1 conflict` / `2 conflicts`; `deleted or renamed on one side, changed on the other`; `binary file changed on both sides`; `submodule changed on both sides`; `cannot be merged automatically`. Only `CONTENT` rows have a Show button, which reads Hide while open and whose accessible name is `Show conflicts in <path>`. Hunks are built on the first Show and then kept.
 
 - [ ] **Step 1: Write the failing tests**
 

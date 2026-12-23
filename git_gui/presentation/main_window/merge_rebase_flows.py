@@ -11,7 +11,10 @@ from git_gui.presentation.dialogs.identity_dialog import ensure_identity
 from git_gui.presentation.dialogs.interactive_rebase_dialog import InteractiveRebaseDialog
 from git_gui.presentation.dialogs.merge_dialog import MergeDialog, MergeRequest
 from git_gui.presentation.main_window.asked_repo_guard import AskedRepoGuardMixin
-from git_gui.presentation.main_window.forecast_flow import ForecastFlowMixin
+from git_gui.presentation.main_window.forecast_flow import (
+    FORECAST_SECONDS,
+    ForecastFlowMixin,
+)
 
 
 class MergeRebaseFlowsMixin(ForecastFlowMixin, AskedRepoGuardMixin):
@@ -102,10 +105,7 @@ class MergeRebaseFlowsMixin(ForecastFlowMixin, AskedRepoGuardMixin):
                 return
             # Read last: a background operation, or git run elsewhere, may have moved it.
             if self._position(queries, resolve_target()) != asked_at:
-                self._log_panel.expand()
-                self._log_panel.log_error(
-                    f"{op_name} — skipped: the repository changed while you were deciding."
-                )
+                self._log_skipped(op_name, "the repository changed while you were deciding.")
                 return
             head_before = self.head_before_operation()
             run(commands, req)
@@ -160,29 +160,61 @@ class MergeRebaseFlowsMixin(ForecastFlowMixin, AskedRepoGuardMixin):
         return next((b.target_oid for b in branches if b.name == name), None)
 
     def _log_branch_not_found(self, name: str) -> None:
+        self._log_panel.expand()
         self._log_panel.log_error(f"Branch not found: {name}")
 
     def _on_rebase(self, branch: str) -> None:
-        self._run_rebase(f"Rebase onto {branch}", lambda commands: commands.rebase.execute(branch))
+        self._run_rebase(
+            branch,
+            resolve_target=lambda: self._find_tip(branch),
+            report_missing=lambda: self._log_branch_not_found(branch),
+            rebase=lambda commands: commands.rebase.execute(branch),
+        )
 
     def _on_rebase_onto_commit(self, oid: str) -> None:
         self._run_rebase(
-            f"Rebase onto commit {oid[:7]}",
-            lambda commands: commands.rebase_onto_commit.execute(oid),
+            f"commit {oid[:7]}",
+            resolve_target=lambda: oid,
+            rebase=lambda commands: commands.rebase_onto_commit.execute(oid),
         )
 
-    def _run_rebase(self, op_name: str, run: Callable[[CommandBus], object]) -> None:
-        """Rebase HEAD in the remote-op slot, so that the window stays usable while
-        git replays the commits. *run* rebases on the bus it is given: the one of
-        the repo the user chose the rebase in."""
-        commands = self._commands
-        self._run_remote_op(
+    def _run_rebase(
+        self,
+        label: str,
+        *,
+        resolve_target: Callable[[], str | None],
+        rebase: Callable[[CommandBus], object],
+        report_missing: Callable[[], None] = lambda: None,
+    ) -> None:
+        """Rebase HEAD onto *label*, asking first if a conflict is expected.
+
+        It runs in the remote-op slot, so that the window stays usable while git
+        replays the commits, and holds the slot during the check too. *rebase*
+        runs on the bus it is given: the one of the repo the user chose it in.
+        """
+        op_name = f"Rebase onto {label}"
+
+        def run(commands: CommandBus) -> None:
+            self._run_remote_op(
+                op_name,
+                lambda: rebase(commands),
+                commands=commands,
+                undo_to=self.head_before_operation(),
+                # Cancel stops a remote git process; this is local git, so it would do nothing.
+                cancellable=False,
+            )
+
+        self._check_then_run(
             op_name,
-            lambda: run(commands),
-            commands=commands,
-            undo_to=self.head_before_operation(),
-            # Cancel stops a remote git process; this is local git, so it would do nothing.
-            cancellable=False,
+            title=lambda head: f"Rebase {head} onto {label}",
+            action="Rebase",
+            resolve_target=resolve_target,
+            report_missing=report_missing,
+            forecast=lambda queries, target: queries.forecast_rebase.execute(
+                target, label, FORECAST_SECONDS
+            ),
+            run=run,
+            holds_remote_slot=True,
         )
 
     def _on_interactive_rebase_branch(self, branch: str) -> None:

@@ -1,7 +1,8 @@
-"""Cherry-pick and revert look for conflicts before they start."""
+"""Cherry-pick, revert and rebase look for conflicts before they start."""
 
 from __future__ import annotations
 
+import logging
 import threading
 from unittest.mock import ANY, MagicMock, call, patch
 
@@ -10,12 +11,14 @@ from PySide6.QtWidgets import QDialog
 from shiboken6 import delete
 
 from git_gui.domain.entities import (
+    Branch,
     ConflictForecast,
     ConflictKind,
     ForecastFile,
     RepoState,
     RepoStateInfo,
 )
+from git_gui.domain.ports import ForecastTimedOut
 from git_gui.presentation.asked_repo import skipped_after_repo_switch
 from git_gui.presentation.main_window import forecast_flow
 from git_gui.presentation.widgets.background import start_daemon_thread
@@ -31,29 +34,56 @@ def _on_branch(win, branch, state=RepoState.CLEAN) -> None:
     win._queries.get_repo_state.execute.return_value = RepoStateInfo(state, branch)
 
 
-@pytest.fixture(params=["Cherry-pick", "Revert"])
+REBASES = ["Rebase onto feature", "Rebase onto commit aaaaaaa"]
+APPLIES = ["Cherry-pick", "Revert"]
+
+
+@pytest.fixture(params=APPLIES + REBASES)
 def op(request, qtbot):
-    action = request.param
     win = wired_window(qtbot)
     _on_branch(win, "main")
     win._log_panel, win._reload = MagicMock(), MagicMock()
     held: list = []
     win._forecast_runner = held.append
-    cherry = action == "Cherry-pick"
-    query = getattr(win._queries, "forecast_cherry_pick" if cherry else "forecast_revert").execute
-    query.return_value = ConflictForecast()
-    command = getattr(win._commands, "cherry_pick" if cherry else "revert_commit").execute
-    start = win._on_cherry_pick if cherry else win._on_revert
+    queries, commands = win._queries, win._commands
+    if request.param in APPLIES:
+        label, action = f"{request.param} aaaaaaa", request.param
+        cherry = action == "Cherry-pick"
+        query = queries.forecast_cherry_pick if cherry else queries.forecast_revert
+        command = commands.cherry_pick if cherry else commands.revert_commit
+        click = lambda: (win._on_cherry_pick if cherry else win._on_revert)(OID)  # noqa: E731
+        args, asked, title = (OID,), (OID,), label
+        done, started = f"{action}: aaaaaaa", []
+    else:
+        label, action = request.param, "Rebase"
+        win._remote_op_runner = lambda work: work()  # git exits at once
+        queries.get_branches.execute.return_value = [Branch("feature", False, False, OID)]
+        query = queries.forecast_rebase
+        if request.param == REBASES[0]:
+            target, command, arg = "feature", commands.rebase, "feature"
+            click = lambda: win._on_rebase("feature")  # noqa: E731
+        else:
+            target, command, arg = "commit aaaaaaa", commands.rebase_onto_commit, OID
+            click = lambda: win._on_rebase_onto_commit(OID)  # noqa: E731
+        args, asked = (arg,), (OID, target, forecast_flow.FORECAST_SECONDS)
+        title = f"Rebase main onto {target}"
+        done, started = f"{label} — done", [call(f"{label} — started...")]
+    query.execute.return_value = ConflictForecast()
     return MagicMock(
         win=win,
         held=held,
-        query=query,
-        command=command,
-        click=lambda: start(OID),
+        query=query.execute,
+        command=command.execute,
+        click=click,
         answer=lambda: held.pop(0)(),
+        label=label,
         action=action,
+        args=args,
+        asked=asked,
+        title=title,
+        done=done,
+        started=started,
         log=win._log_panel,
-        label=f"{action} aaaaaaa",
     )
 
 
@@ -75,24 +105,24 @@ def test_a_clean_or_failed_check_runs_it_without_asking(op, failure):
     with patch(DIALOG) as dialog_cls:
         op.answer()
     dialog_cls.assert_not_called()
-    op.query.assert_called_once_with(OID)
-    op.command.assert_called_once_with(OID)
+    op.query.assert_called_once_with(*op.asked)
+    op.command.assert_called_once_with(*op.args)
     note = [call(f"{op.label} — not checked for conflicts")] if failure else []
-    assert op.log.log.call_args_list == note
-    op.log.log_action.assert_called_once_with(f"{op.action}: aaaaaaa", "Undo", ANY)
+    assert op.log.log.call_args_list == note + op.started
+    op.log.log_action.assert_called_once_with(op.done, "Undo", ANY)
     assert op.win.statusBar().currentMessage() == ""
 
 
 def test_a_conflict_asks_cancel_runs_nothing_and_anyway_runs_it(op):
     op.query.return_value = CONFLICT
     dialog_cls = _ask(op, QDialog.Rejected)
-    dialog_cls.assert_called_once_with(op.label, op.action, CONFLICT, parent=op.win)
+    dialog_cls.assert_called_once_with(op.title, op.action, CONFLICT, parent=op.win)
     dialog_cls.return_value.deleteLater.assert_called_once_with()
     op.command.assert_not_called()
     op.log.log_error.assert_not_called()
     _ask(op)
-    op.command.assert_called_once_with(OID)
-    op.log.log_action.assert_called_once_with(f"{op.action}: aaaaaaa", "Undo", ANY)
+    op.command.assert_called_once_with(*op.args)
+    op.log.log_action.assert_called_once_with(op.done, "Undo", ANY)
 
 
 MOVES = {
@@ -121,6 +151,7 @@ def test_a_change_since_the_click_skips_it(op, move, when):
         if move == "repo"
         else f"{op.label} — skipped: the repository changed during the check."
     )
+    assert not op.win._remote_running
 
 
 @pytest.mark.parametrize("result", [ConflictForecast(), CONFLICT, RuntimeError("boom")])
@@ -139,8 +170,10 @@ def test_another_open_dialog_skips_it(op, result):
         f"{op.label} — skipped: another dialog was open when the check finished."
     )
     assert op.win.statusBar().currentMessage() == ""
+    assert not op.win._remote_running
 
 
+@pytest.mark.parametrize("op", APPLIES, indirect=True)
 @pytest.mark.parametrize(
     ("meanwhile", "left"),
     [
@@ -155,7 +188,7 @@ def test_it_runs_during_a_fetch_and_leaves_the_status_bar_right(op, meanwhile, l
     op.click()
     meanwhile(op.win)
     op.answer()
-    op.command.assert_called_once_with(OID)
+    op.command.assert_called_once_with(*op.args)
     assert op.win.statusBar().currentMessage() == left
 
 
@@ -175,9 +208,10 @@ def test_an_error_around_the_check_runs_nothing(qtbot, op, monkeypatch, when):
     op.command.assert_not_called()
     op.log.log_error.assert_called_once_with(f"{op.label} — ERROR: gone")
     assert op.win.statusBar().currentMessage() == ""
+    assert not op.win._remote_running
     read.side_effect, op.win._forecast_runner = None, op.held.append
     _ask(op)
-    op.command.assert_called_once_with(OID)
+    op.command.assert_called_once_with(*op.args)
 
 
 def _destroy(win) -> None:
@@ -197,13 +231,113 @@ def test_a_destroyed_window_runs_nothing(op, under_dialog):
     assert dialog_cls.called == under_dialog
     op.command.assert_not_called()
     op.log.log_error.assert_not_called()
+    assert not op.win._remote_running
 
 
 def test_the_check_answers_from_its_own_thread(qtbot, op):
     ran_on: list = []
-    op.command.side_effect = lambda _oid: ran_on.append(threading.current_thread())
+    op.command.side_effect = lambda _target: ran_on.append(threading.current_thread())
     op.win._forecast_runner = start_daemon_thread
     for count in (1, 2):
         op.click()
         qtbot.waitUntil(lambda: len(ran_on) == count)
     assert ran_on == [threading.main_thread()] * 2
+
+
+def _refused(op, name: str, running: str):
+    return call(f"{name} — skipped: {running} is still running. Try again once it finishes.")
+
+
+@pytest.mark.parametrize("op", REBASES, indirect=True)
+def test_a_rebase_is_refused_during_a_fetch(op):
+    op.win._remote_running, op.win._remote_op_name = True, "Fetch origin"
+    op.click()
+    op.query.assert_not_called()
+    assert op.held == []
+    assert op.log.log_error.call_args_list == [_refused(op, op.label, "Fetch origin")]
+    assert op.win._remote_op_name == "Fetch origin"
+
+
+@pytest.mark.parametrize("op", REBASES, indirect=True)
+def test_a_fetch_is_refused_during_a_rebase_check(op):
+    op.click()
+    op.win._on_fetch_all_prune()
+    op.click()
+    op.win._commands.fetch_all_prune.execute.assert_not_called()
+    assert op.log.log_error.call_args_list == [
+        _refused(op, "Fetch --all --prune", op.label),
+        _refused(op, op.label, op.label),
+    ]
+    op.log.log.assert_not_called()  # nothing has started yet
+    assert not op.win._cancel_remote_btn.isVisibleTo(op.win)
+    assert op.win.statusBar().currentMessage() == CHECKING
+    op.answer()
+    op.command.assert_called_once_with(*op.args)
+
+
+@pytest.mark.parametrize("op", REBASES, indirect=True)
+def test_a_cancelled_rebase_frees_the_slot(op):
+    op.query.return_value = CONFLICT
+    seen: list = []
+    with patch(DIALOG) as dialog_cls:
+        dialog_cls.return_value.exec.side_effect = lambda: (
+            seen.append((op.win._remote_running, op.win.statusBar().currentMessage()))
+            or QDialog.Rejected
+        )
+        op.click()
+        op.answer()
+    assert seen == [(True, "")]  # held under the dialog, with nothing running to name
+    assert not op.win._remote_running
+    op.log.log.assert_not_called()
+
+
+@pytest.mark.parametrize("op", REBASES, indirect=True)
+def test_a_skipped_rebase_frees_the_slot(op):
+    op.click()
+    _on_branch(op.win, "other")
+    op.answer()
+    assert not op.win._remote_running
+    op.command.assert_not_called()
+
+
+@pytest.mark.parametrize("op", REBASES, indirect=True)
+def test_a_rebase_is_refused_while_another_check_runs(op):
+    op.win._on_cherry_pick(OID)
+    op.click()
+    op.log.log_error.assert_called_once_with(
+        f"{op.label} — skipped: another check is still running."
+    )
+    assert not op.win._remote_running
+
+
+@pytest.mark.parametrize("op", REBASES, indirect=True)
+def test_a_rebase_that_takes_too_long_to_check_starts_anyway(op, caplog):
+    op.query.side_effect = ForecastTimedOut("replayed 3 of 9 commits")
+    with caplog.at_level(logging.WARNING):
+        _ask(op).assert_not_called()
+    op.command.assert_called_once_with(*op.args)
+    assert op.log.log.call_args_list[0] == call(f"{op.label} — not checked for conflicts")
+    [record] = caplog.records
+    assert "replayed 3 of 9 commits" in record.getMessage()
+    assert record.exc_info is None
+
+
+@pytest.mark.parametrize("op", REBASES[:1], indirect=True)
+def test_a_branch_that_is_not_there_is_reported_once(op):
+    op.win._queries.get_branches.execute.return_value = []
+    op.click()
+    op.log.log_error.assert_called_once_with("Branch not found: feature")
+    op.log.expand.assert_called_once_with()  # the panel starts collapsed
+    op.query.assert_not_called()
+    assert not op.win._remote_running
+
+
+@pytest.mark.parametrize("op", REBASES[:1], indirect=True)
+def test_a_branch_deleted_during_the_check_gives_only_the_skip_line(op):
+    op.click()
+    op.win._queries.get_branches.execute.return_value = []
+    op.answer()
+    op.log.log_error.assert_called_once_with(
+        f"{op.label} — skipped: the repository changed during the check."
+    )
+    op.command.assert_not_called()

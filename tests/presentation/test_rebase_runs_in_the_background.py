@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from git_gui.domain.entities import Branch
+from git_gui.domain.entities import Branch, ConflictForecast
 from git_gui.presentation.main_window import MainWindow
 from tests.presentation.window_helpers import wired_window
 
@@ -126,6 +126,10 @@ def resume(request, window: MainWindow) -> _Resume:
 @pytest.fixture
 def window(qtbot) -> Iterator[MainWindow]:
     win = wired_window(qtbot)
+    # These tests are about the rebase itself: its conflict check answers at once, clean.
+    win._forecast_runner = lambda work: work()
+    win._queries.forecast_rebase.execute.return_value = ConflictForecast()
+    win._queries.get_branches.execute.return_value = [Branch("feature", False, False, TARGET)]
     log = win._log_panel
     with (
         patch.object(win, "_reload"),
@@ -252,7 +256,6 @@ def test_a_toolbar_push_or_pull_requested_while_a_rebase_runs_is_skipped_and_log
     qtbot, window, git, rebase, requested, button
 ):
     # HEAD is detached while git replays the commits: no branch is checked out.
-    window._queries.get_branches.execute.return_value = [Branch("feature", False, False, TARGET)]
     _start_in_background(qtbot, window, git, rebase)
 
     getattr(window._graph, requested).emit()

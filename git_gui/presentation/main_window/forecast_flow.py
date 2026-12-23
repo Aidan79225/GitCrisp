@@ -133,23 +133,39 @@ class ForecastFlowMixin(AskedRepoGuardMixin):
         self,
         op_name: str,
         *,
-        title: str,
         action: str,
         resolve_target: Callable[[], str | None],
         forecast: Callable[[QueryBus, str], ConflictForecast],
         run: Callable[[CommandBus], None],
+        title: Callable[[str], str] | None = None,
+        report_missing: Callable[[], None] = lambda: None,
+        holds_remote_slot: bool = False,
     ) -> None:
         """Run *run* once *forecast* has looked at the commit *resolve_target*
         finds, asking first if it expects a conflict.
 
         The window stays usable meanwhile, so nothing runs if the repo, the
-        branch or the target is no longer what it was at the click. At the
-        click, a *resolve_target* that gives None must have said why.
+        branch or the target is no longer what it was at the click.
+        *report_missing* says why, when there is no target at the click.
+        *title* heads the dialog, given what HEAD is on; *op_name* without it.
+
+        With *holds_remote_slot*, the remote-op slot is taken from the click
+        until just before *run*, which may then take it itself.
         """
-        if self._checking:
+        # A second rebase hears that the first has the slot, as it does once git runs.
+        if self._checking and not (holds_remote_slot and self._remote_running):
             self._log_skipped(op_name, "another check is still running.")
             return
+        if holds_remote_slot and not self._hold_remote_slot(op_name):
+            return
+        held = holds_remote_slot
         queries, commands = self._queries, self._commands
+
+        def free_slot() -> None:
+            nonlocal held
+            if held:
+                held = False
+                self._release_remote_slot()
 
         def moved() -> bool:
             """Whether the click no longer means what it did, logging why if so."""
@@ -161,11 +177,11 @@ class ForecastFlowMixin(AskedRepoGuardMixin):
             return True
 
         def answer(result: ConflictForecast | None) -> None:
-            # The window stays usable during the check, so it can be gone by now.
-            if not isValid(self):
-                return
             try:
-                self._clear_checking_status()
+                # The window stays usable during the check, so it can be gone by now.
+                if not isValid(self):
+                    return
+                self._clear_checking_status(held)
                 # Running now would change the repo under what that dialog shows.
                 if QApplication.activeModalWidget() is not None:
                     self._log_skipped(op_name, "another dialog was open when the check finished.")
@@ -176,17 +192,22 @@ class ForecastFlowMixin(AskedRepoGuardMixin):
                     self._log_panel.expand()
                     self._log_panel.log(f"{op_name} — not checked for conflicts")
                 elif result.has_conflicts:
-                    if not self._ask_anyway(title, action, result) or moved():
+                    heading = title(asked_at.head_branch or "HEAD") if title else op_name
+                    if not self._ask_anyway(heading, action, result) or moved():
                         return
+                free_slot()
                 run(commands)
             except Exception as e:
                 self._log_check_error(op_name, e)
             finally:
                 self._checking = False
+                free_slot()
 
         try:
             target_oid = resolve_target()
             if target_oid is None:
+                report_missing()
+                free_slot()
                 return
             asked_at = self._position(queries, target_oid)
             self._checking = True
@@ -194,12 +215,17 @@ class ForecastFlowMixin(AskedRepoGuardMixin):
             self._start_forecast(partial(forecast, queries, target_oid), answer)
         except Exception as e:
             self._checking = False
+            free_slot()
             self._clear_checking_status()
             self._log_check_error(op_name, e)
 
-    def _clear_checking_status(self) -> None:
+    def _clear_checking_status(self, slot_held: bool = False) -> None:
         # Left alone if someone else has set a message since.
-        if self.statusBar().currentMessage() == _CHECKING:
+        if self.statusBar().currentMessage() != _CHECKING:
+            return
+        if slot_held:  # by this check: no op is running for the status to name
+            self.statusBar().clearMessage()
+        else:
             self._show_remote_op_status()
 
     def _ask_anyway(self, title: str, action: str, forecast: ConflictForecast) -> bool:
