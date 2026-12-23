@@ -108,3 +108,32 @@ def test_expanding_a_block_collapsed_through_a_resize_pages_by_one_editor(
     toggle.click()
 
     qtbot.waitUntil(lambda: _page_is_one_editor(pane), timeout=2000)
+
+
+def test_a_block_built_after_scrolling_lines_up_with_the_bar(qtbot):
+    """Blocks are built as they scroll into view, after the bar may have moved."""
+    tall = Hunk(header="@@ -1,60 +1,60 @@", lines=[(LineKind.ADDED, "x" * 400 + "\n")] * 60)
+    queries = MagicMock()
+    queries.list_submodules.execute.return_value = []
+    queries.get_working_tree_diff_map.execute.return_value = {
+        name: {StagingState.UNSTAGED: [tall]} for name in ("a.txt", "b.txt")
+    }
+    with workers_joined_on_exit():
+        widget = HunkDiffWidget(queries, MagicMock())
+        qtbot.addWidget(widget)
+        widget.resize(600, 400)
+        widget.show()
+        widget.load_all_files(["a.txt", "b.txt"])
+
+        def editors() -> list[QPlainTextEdit]:
+            return widget._container.findChildren(QPlainTextEdit)
+
+        qtbot.waitUntil(lambda: widget._hscroll.isVisible())
+        assert len(editors()) == 1
+        widget._hscroll.setValue(200)
+
+        bar = widget._scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+        qtbot.waitUntil(lambda: len(editors()) == 2)
+        qtbot.waitUntil(lambda: [e.horizontalScrollBar().value() for e in editors()] == [200, 200])

@@ -70,6 +70,20 @@ class SharedHScroll(QObject):
         self._bar.setVisible(reach > 0)
         if reach == 0 and self._bar.value():
             self._bar.setValue(0)
+        # An editor built since the bar last moved is still at its left edge.
+        self._move_editors(self._bar.value())
+
+    def _move_editors(self, value: int) -> None:
+        """Put every editor at *value*; one with shorter lines stops at its end.
+
+        Guarded, or the one that stops short would pull the rest back to it.
+        """
+        self._syncing = True
+        try:
+            for editor in self._editors():
+                editor.horizontalScrollBar().setValue(value)
+        finally:
+            self._syncing = False
 
     def _page_width(self, editors: list[QPlainTextEdit]) -> int:
         """What one visible editor shows, the width its own range is measured against.
@@ -102,14 +116,8 @@ class SharedHScroll(QObject):
         self.refresh_later()
 
     def _on_bar_moved(self, value: int) -> None:
-        if self._syncing:
-            return
-        self._syncing = True
-        try:
-            for editor in self._editors():
-                editor.horizontalScrollBar().setValue(value)
-        finally:
-            self._syncing = False
+        if not self._syncing:
+            self._move_editors(value)
 
     def _on_editor_moved(self, value: int) -> None:
         """A trackpad or Shift+wheel moved one hunk; bring the rest with it."""
@@ -118,7 +126,6 @@ class SharedHScroll(QObject):
         self._syncing = True
         try:
             self._bar.setValue(value)
-            for editor in self._editors():
-                editor.horizontalScrollBar().setValue(value)
         finally:
             self._syncing = False
+        self._move_editors(value)

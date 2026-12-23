@@ -160,6 +160,39 @@ def test_editors_added_later_join_in(qtbot):
     assert late.horizontalScrollBar().value() == bar.maximum()
 
 
+def _arrive(qtbot, container: QWidget, text: str) -> QPlainTextEdit:
+    """Add an editor to a pane already on screen, and wait for its own range."""
+    late = _long_editor()
+    late.setPlainText(text)
+    container.layout().addWidget(late)
+    qtbot.waitUntil(lambda: late.horizontalScrollBar().maximum() > 0)
+    return late
+
+
+def test_an_editor_that_arrives_after_scrolling_takes_the_bars_position(qtbot):
+    sync, bar, container, _f = _pane(qtbot, [LONG])
+    bar.setValue(200)
+
+    late = _arrive(qtbot, container, LONG)
+    sync.refresh()
+
+    assert late.horizontalScrollBar().value() == 200
+
+
+def test_a_shorter_editor_arriving_leaves_the_bar_and_the_others(qtbot):
+    """It stops at its own end, which must not pull the rest back to it."""
+    sync, bar, container, _f = _pane(qtbot, [LONG])
+    bar.setValue(bar.maximum())
+    reached = bar.value()
+
+    late = _arrive(qtbot, container, "x" * 60)
+    sync.refresh()
+
+    assert late.horizontalScrollBar().value() == late.horizontalScrollBar().maximum() < reached
+    assert bar.value() == reached
+    assert sync._editors()[0].horizontalScrollBar().value() == reached
+
+
 @pytest.mark.parametrize("rounds", [1, 2, 5])
 def test_refresh_does_not_stack_duplicate_connections(qtbot, rounds):
     """refresh runs on every render, realize and resize."""
