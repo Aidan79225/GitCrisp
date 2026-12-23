@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
@@ -14,6 +15,7 @@ from git_gui.domain.entities import (
     LineKind,
 )
 from git_gui.presentation.dialogs.conflict_dialog import ConflictDialog
+from git_gui.presentation.widgets.conflict_list import ConflictList
 
 _LATER = "Later commits may conflict too, depending on how you resolve this one."
 
@@ -48,7 +50,7 @@ def _press(qtbot, key) -> None:
 
 
 def test_a_rebase_names_the_commit_it_stops_at(qtbot):
-    subject = "<b>clash</b> " + "very " * 200
+    subject = "<b>clash</b>"
     dialog = _shown(qtbot, subject=subject)
 
     headline = dialog.findChildren(QLabel)[0]
@@ -56,7 +58,29 @@ def test_a_rebase_names_the_commit_it_stops_at(qtbot):
     assert headline.textFormat() == Qt.TextFormat.PlainText
     assert _LATER in _texts(dialog)
     assert dialog.windowTitle() == "Rebase feature onto master"
+
+
+def test_an_unbroken_word_does_not_widen_the_dialog(qtbot):
+    dialog = _shown(qtbot, subject="x" * 400)
+
     assert dialog.width() == 640
+
+
+@pytest.mark.parametrize(
+    ("subject", "shown"),
+    [("y" * 200, "y" * 200), ("y" * 201, "y" * 199 + "…")],
+)
+def test_a_subject_is_cut_after_200_characters(qtbot, subject, shown):
+    dialog = _shown(qtbot, subject=subject)
+
+    assert dialog.findChildren(QLabel)[0].text().endswith(f' a1b2c3d "{shown}"')
+
+
+def test_a_very_long_subject_leaves_room_for_the_list(qtbot):
+    dialog = _shown(qtbot, subject="very " * 300)
+
+    assert dialog.height() == 420
+    assert dialog.findChild(ConflictList).height() >= 200
 
 
 def test_a_cherry_pick_has_no_commit_count(qtbot):
