@@ -97,7 +97,7 @@ class RemoteOpQueueMixin:
         self._remote_op_commands = commands if commands is not None else self._commands
         self._remote_op_push_target = push_target
         self._remote_op_undo_to = undo_to
-        self.statusBar().showMessage(f"⏳ {name}...")
+        self._show_remote_op_status()
         self._cancel_remote_btn.setEnabled(True)
         self._cancel_remote_btn.setVisible(cancellable)
 
@@ -116,6 +116,13 @@ class RemoteOpQueueMixin:
                 signals.failed.emit(name, str(e))
 
         self._remote_op_runner(delete_when_done(signals, _worker))
+
+    def _show_remote_op_status(self) -> None:
+        """Show the running op in the status bar, or nothing when none runs."""
+        if self._remote_running:
+            self.statusBar().showMessage(f"⏳ {self._remote_op_name}...")
+        else:
+            self.statusBar().clearMessage()
 
     def _remote_slot_busy(self, name: str, *, retry_hint: str = _RETRY_WHEN_FREE) -> bool:
         """Whether another remote op holds the slot, logging *name* as skipped if so.

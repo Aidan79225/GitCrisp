@@ -5,13 +5,18 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 from typing import NamedTuple
 
 from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QDialog
+from shiboken6 import isValid
 
 from git_gui.domain.entities import ConflictForecast, RepoState
 from git_gui.domain.ports import ForecastTimedOut
-from git_gui.presentation.bus import QueryBus
+from git_gui.presentation.bus import CommandBus, QueryBus
+from git_gui.presentation.dialogs.conflict_dialog import ConflictDialog
+from git_gui.presentation.main_window.asked_repo_guard import AskedRepoGuardMixin
 from git_gui.presentation.widgets.background import (
     BackgroundRunner,
     delete_when_done,
@@ -23,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 # The longest an operation waits to learn whether it will conflict.
 FORECAST_SECONDS = 3.0
+
+_CHECKING = "Checking for conflicts…"
 
 # What to do with a forecast, or with None when there is none to be had.
 _OnForecast = Callable[[ConflictForecast | None], None]
@@ -74,12 +81,14 @@ class RepoPosition(NamedTuple):
     target_oid: str | None
 
 
-class ForecastFlowMixin:
+class ForecastFlowMixin(AskedRepoGuardMixin):
     """Conflict checks that never hold up the window.
 
-    Mixin — not instantiable on its own.
+    Mixin — not instantiable on its own. Relies on composite-provided
+    attributes set up by MainWindow's __init__.
     """
 
+    _checking = False
     _forecast_runner: BackgroundRunner = staticmethod(start_daemon_thread)
 
     def _start_forecast(
@@ -105,7 +114,11 @@ class ForecastFlowMixin:
                 failure = None
 
         QTimer.singleShot(int(FORECAST_SECONDS * 1000), signals, signals.give_up)
-        self._forecast_runner(delete_when_done(signals, _worker))
+        try:
+            self._forecast_runner(delete_when_done(signals, _worker))
+        except Exception:
+            signals.deleteLater()  # disarms the timer: the caller reports this
+            raise
 
     def _position(self, queries: QueryBus, target_oid: str | None) -> RepoPosition:
         repo = queries.get_repo_state.execute()
@@ -115,3 +128,95 @@ class ForecastFlowMixin:
             queries.get_head_oid.execute(),
             target_oid,
         )
+
+    def _check_then_run(
+        self,
+        op_name: str,
+        *,
+        title: str,
+        action: str,
+        resolve_target: Callable[[], str | None],
+        forecast: Callable[[QueryBus, str], ConflictForecast],
+        run: Callable[[CommandBus], None],
+    ) -> None:
+        """Run *run* once *forecast* has looked at the commit *resolve_target*
+        finds, asking first if it expects a conflict.
+
+        The window stays usable meanwhile, so nothing runs if the repo, the
+        branch or the target is no longer what it was at the click. At the
+        click, a *resolve_target* that gives None must have said why.
+        """
+        if self._checking:
+            self._log_skipped(op_name, "another check is still running.")
+            return
+        queries, commands = self._queries, self._commands
+
+        def moved() -> bool:
+            """Whether the click no longer means what it did, logging why if so."""
+            if self._repo_switched_while_asking(commands, op_name):
+                return True
+            if self._position(queries, resolve_target()) == asked_at:
+                return False
+            self._log_skipped(op_name, "the repository changed during the check.")
+            return True
+
+        def answer(result: ConflictForecast | None) -> None:
+            # The window stays usable during the check, so it can be gone by now.
+            if not isValid(self):
+                return
+            try:
+                self._clear_checking_status()
+                # Running now would change the repo under what that dialog shows.
+                if QApplication.activeModalWidget() is not None:
+                    self._log_skipped(op_name, "another dialog was open when the check finished.")
+                    return
+                if moved():
+                    return
+                if result is None:
+                    self._log_panel.expand()
+                    self._log_panel.log(f"{op_name} — not checked for conflicts")
+                elif result.has_conflicts:
+                    if not self._ask_anyway(title, action, result) or moved():
+                        return
+                run(commands)
+            except Exception as e:
+                self._log_check_error(op_name, e)
+            finally:
+                self._checking = False
+
+        try:
+            target_oid = resolve_target()
+            if target_oid is None:
+                return
+            asked_at = self._position(queries, target_oid)
+            self._checking = True
+            self.statusBar().showMessage(_CHECKING)
+            self._start_forecast(partial(forecast, queries, target_oid), answer)
+        except Exception as e:
+            self._checking = False
+            self._clear_checking_status()
+            self._log_check_error(op_name, e)
+
+    def _clear_checking_status(self) -> None:
+        # Left alone if someone else has set a message since.
+        if self.statusBar().currentMessage() == _CHECKING:
+            self._show_remote_op_status()
+
+    def _ask_anyway(self, title: str, action: str, forecast: ConflictForecast) -> bool:
+        """Whether the user wants to go ahead although *forecast* expects conflicts."""
+        dlg = ConflictDialog(title, action, forecast, parent=self)
+        try:
+            accepted = dlg.exec() == QDialog.Accepted
+        finally:
+            if isValid(dlg):
+                dlg.deleteLater()
+        # The window can be destroyed during exec().
+        return accepted and isValid(self)
+
+    def _log_skipped(self, op_name: str, reason: str) -> None:
+        self._log_panel.expand()
+        self._log_panel.log_error(f"{op_name} — skipped: {reason}")
+
+    def _log_check_error(self, op_name: str, error: Exception) -> None:
+        self._log_panel.expand()
+        self._log_panel.log_error(f"{op_name} — ERROR: {error}")
