@@ -56,6 +56,12 @@ class _Host(CherryPickRevertFlowsMixin, MergeRebaseFlowsMixin, ResetFlowMixin, R
     def _reload(self) -> None:
         pass
 
+    def _hold_remote_slot(self, name: str) -> bool:
+        return True
+
+    def _release_remote_slot(self) -> None:
+        pass
+
     # A rebase runs in the remote-op slot, and offers its Undo once git has
     # exited. Here git has exited by the time the op starts.
     def _run_remote_op(self, name: str, fn, *, undo_to: str | None = None, **_options) -> None:
@@ -108,6 +114,7 @@ def host(monkeypatch):
     queries.get_working_tree.execute.return_value = []
     queries.forecast_cherry_pick.execute.return_value = ConflictForecast()
     queries.forecast_revert.execute.return_value = ConflictForecast()
+    queries.forecast_rebase.execute.return_value = ConflictForecast()
     return h
 
 

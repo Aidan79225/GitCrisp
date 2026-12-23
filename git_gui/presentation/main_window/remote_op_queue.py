@@ -117,6 +117,24 @@ class RemoteOpQueueMixin:
 
         self._remote_op_runner(delete_when_done(signals, _worker))
 
+    def _hold_remote_slot(self, name: str) -> bool:
+        """Keep the slot for *name*, which has something to find out before it
+        starts. False, reported, if another op has it.
+
+        Only the name is set, for the messages: with nothing running there is
+        nothing to cancel or to follow up on.
+        """
+        if self._remote_slot_busy(name):
+            return False
+        self._remote_running = True
+        self._remote_op_name = name
+        return True
+
+    def _release_remote_slot(self) -> None:
+        """Give back a slot from `_hold_remote_slot`."""
+        self._remote_running = False
+        self._remote_op_name = None
+
     def _show_remote_op_status(self) -> None:
         """Show the running op in the status bar, or nothing when none runs."""
         if self._remote_running:

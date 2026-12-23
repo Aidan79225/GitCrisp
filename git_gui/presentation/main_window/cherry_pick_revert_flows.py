@@ -38,7 +38,6 @@ class CherryPickRevertFlowsMixin(ForecastFlowMixin):
 
         self._check_then_run(
             f"Cherry-pick {short}",
-            title=f"Cherry-pick {short}",
             action="Cherry-pick",
             resolve_target=lambda: oid,
             forecast=lambda queries, target: queries.forecast_cherry_pick.execute(target),
@@ -60,7 +59,6 @@ class CherryPickRevertFlowsMixin(ForecastFlowMixin):
 
         self._check_then_run(
             f"Revert {short}",
-            title=f"Revert {short}",
             action="Revert",
             resolve_target=lambda: oid,
             forecast=lambda queries, target: queries.forecast_revert.execute(target),
