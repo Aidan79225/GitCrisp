@@ -4,6 +4,7 @@ call during diff synthesis, submodule detection, and entity conversion."""
 
 from __future__ import annotations
 
+import io
 import os
 from datetime import UTC, datetime
 
@@ -136,19 +137,23 @@ def _synthesise_conflict_hunk(workdir: str, path: str) -> list[Hunk]:
     full = os.path.join(workdir, path)
     try:
         with open(full, encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
+            text = f.read()
     except OSError:
         return []
-    if not lines:
-        return []
+    return conflict_hunks(text)
 
+
+def conflict_hunks(text: str) -> list[Hunk]:
+    """One hunk per conflict block (<<<<<<<...>>>>>>>) in marked-up file text."""
     hunks: list[Hunk] = []
     block: list[tuple[LineKind, str]] = []
     block_start = 0
     in_conflict = False
     in_ours = False
 
-    for i, raw in enumerate(lines):
+    # StringIO breaks lines only at "\n", as reading a file does; str.splitlines
+    # would also break at form feeds and Unicode separators.
+    for i, raw in enumerate(io.StringIO(text)):
         line = raw if raw.endswith("\n") else raw + "\n"
         if line.startswith("<<<<<<<"):
             in_conflict = True

@@ -306,3 +306,44 @@ class FileVersions:
 
     old: FileVersion | None
     new: FileVersion | None
+
+
+class ConflictKind(StrEnum):
+    """Why a file would not merge cleanly."""
+
+    CONTENT = "content"  # has hunks to show
+    DELETED_AND_CHANGED = "deleted_and_changed"
+    BINARY = "binary"
+    SUBMODULE = "submodule"
+    OTHER = "other"
+
+
+@dataclass(frozen=True)
+class ForecastFile:
+    """One file an operation would leave in conflict."""
+
+    path: str
+    kind: ConflictKind
+    hunks: tuple[Hunk, ...] = ()  # one per clash
+
+
+@dataclass(frozen=True)
+class ForecastStop:
+    """The commit a rebase would stop at."""
+
+    oid: str
+    subject: str
+    position: int  # 1-based
+    total: int
+
+
+@dataclass(frozen=True)
+class ConflictForecast:
+    """What conflicts an operation would run into; no files means none."""
+
+    files: tuple[ForecastFile, ...] = ()
+    stop: ForecastStop | None = None
+
+    @property
+    def has_conflicts(self) -> bool:
+        return bool(self.files)
