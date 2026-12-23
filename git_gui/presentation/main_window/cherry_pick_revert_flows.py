@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from git_gui.presentation.bus import CommandBus
+from git_gui.presentation.main_window.forecast_flow import ForecastFlowMixin
 
-class CherryPickRevertFlowsMixin:
+
+class CherryPickRevertFlowsMixin(ForecastFlowMixin):
     """Cherry-pick and revert operations — apply, abort, continue.
 
     Mixin — not instantiable on its own. Relies on composite-provided
@@ -22,25 +25,47 @@ class CherryPickRevertFlowsMixin:
 
     def _on_cherry_pick(self, oid: str) -> None:
         short = oid[:7]
-        head_before = self.head_before_operation()
-        try:
-            self._commands.cherry_pick.execute(oid)
-            self._log_undoable(f"Cherry-pick: {short}", head_before)
-        except Exception as e:
-            self._log_panel.expand()
-            self._log_panel.log_error(f"Cherry-pick {short} — ERROR: {e}")
-        self._reload()
+
+        def run(commands: CommandBus) -> None:
+            head_before = self.head_before_operation()
+            try:
+                commands.cherry_pick.execute(oid)
+                self._log_undoable(f"Cherry-pick: {short}", head_before)
+            except Exception as e:
+                self._log_panel.expand()
+                self._log_panel.log_error(f"Cherry-pick {short} — ERROR: {e}")
+            self._reload()
+
+        self._check_then_run(
+            f"Cherry-pick {short}",
+            title=f"Cherry-pick {short}",
+            action="Cherry-pick",
+            resolve_target=lambda: oid,
+            forecast=lambda queries, target: queries.forecast_cherry_pick.execute(target),
+            run=run,
+        )
 
     def _on_revert(self, oid: str) -> None:
         short = oid[:7]
-        head_before = self.head_before_operation()
-        try:
-            self._commands.revert_commit.execute(oid)
-            self._log_undoable(f"Revert: {short}", head_before)
-        except Exception as e:
-            self._log_panel.expand()
-            self._log_panel.log_error(f"Revert {short} — ERROR: {e}")
-        self._reload()
+
+        def run(commands: CommandBus) -> None:
+            head_before = self.head_before_operation()
+            try:
+                commands.revert_commit.execute(oid)
+                self._log_undoable(f"Revert: {short}", head_before)
+            except Exception as e:
+                self._log_panel.expand()
+                self._log_panel.log_error(f"Revert {short} — ERROR: {e}")
+            self._reload()
+
+        self._check_then_run(
+            f"Revert {short}",
+            title=f"Revert {short}",
+            action="Revert",
+            resolve_target=lambda: oid,
+            forecast=lambda queries, target: queries.forecast_revert.execute(target),
+            run=run,
+        )
 
     def _on_cherry_pick_abort(self) -> None:
         try:

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QDialog
 
 from git_gui.domain.entities import (
     Branch,
+    ConflictForecast,
     MergeAnalysisResult,
     MergeStrategy,
     RepoState,
@@ -49,6 +50,7 @@ class _Host(CherryPickRevertFlowsMixin, MergeRebaseFlowsMixin, ResetFlowMixin, R
         self._queries = MagicMock()
         self._commands = MagicMock()
         self._log_panel = MagicMock()
+        self.statusBar = MagicMock()
         self._undoable: dict[str, str] = {}
 
     def _reload(self) -> None:
@@ -104,6 +106,8 @@ def host(monkeypatch):
     queries.get_repo_state.execute.return_value = RepoStateInfo(RepoState.CLEAN, "main")
     queries.get_commit_detail.execute.return_value = SimpleNamespace(message="subject\n")
     queries.get_working_tree.execute.return_value = []
+    queries.forecast_cherry_pick.execute.return_value = ConflictForecast()
+    queries.forecast_revert.execute.return_value = ConflictForecast()
     return h
 
 
