@@ -24,6 +24,7 @@ from contextlib import contextmanager
 
 import shiboken6
 from PySide6.QtCore import QObject
+from PySide6.QtWidgets import QPlainTextEdit
 
 
 @contextmanager
@@ -51,3 +52,40 @@ def wait_until_deleted(qtbot, obj: QObject, timeout: int = 2000) -> None:
     pane has had the answer.
     """
     qtbot.waitUntil(lambda: not shiboken6.isValid(obj), timeout=timeout)
+
+
+def _hunk_editors(pane) -> list[QPlainTextEdit]:
+    """The hunk editors of either diff pane, not the commit message's."""
+    blocks = getattr(pane, "_diff_container", None) or pane._container
+    return blocks.findChildren(QPlainTextEdit)
+
+
+def scroll_sideways(qtbot, pane) -> None:
+    """Move the shared bar to 200, and mark the editors on screen as the old content."""
+    qtbot.waitUntil(lambda: pane._hscroll.isVisible())
+    pane._hscroll.setValue(200)
+    for editor in _hunk_editors(pane):
+        editor.setProperty("old", True)
+
+
+def build_blocks_at_once(pane, diff_map) -> None:
+    """Build the all-files blocks before the event loop turns.
+
+    A diff that arrives this early leaves no turn in which the skeletons alone
+    are measured, as happens now and then on a busy machine.
+    """
+    pane._loader.set_diff_map(diff_map)
+    pane._loader._check_viewport()
+
+
+def new_content_is_at(qtbot, pane, position: int) -> None:
+    """Wait for new editors to replace the marked ones, then expect them at *position*."""
+    qtbot.waitUntil(
+        lambda: (
+            bool(_hunk_editors(pane)) and not any(e.property("old") for e in _hunk_editors(pane))
+        )
+    )
+    qtbot.waitUntil(lambda: pane._hscroll.isVisible())
+    qtbot.wait(20)  # let a pending re-measure run
+    assert pane._hscroll.value() == position
+    assert {e.horizontalScrollBar().value() for e in _hunk_editors(pane)} == {position}

@@ -563,6 +563,7 @@ class DiffWidget(QWidget):
 
     def _render_single_file(self, path: str, hunks) -> None:
         """Clear and render one file as a bordered block."""
+        self._hscroll_sync.reset()
         self._refresh_submodule_paths()
         self._clear_blocks()
         block = self._build_file_block(path, hunks)
@@ -572,6 +573,8 @@ class DiffWidget(QWidget):
 
     def _render_all_files(self, oid: str) -> None:
         """Render all file blocks as skeletons immediately, then fetch diffs in background."""
+        # The skeletons empty the bar only if a re-measure runs before the diffs arrive.
+        self._hscroll_sync.reset()
         self._refresh_submodule_paths()
         self._clear_blocks()
         self._loader.set_blocks(self._build_skeleton_blocks())
