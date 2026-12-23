@@ -325,3 +325,19 @@ class ForecastMerge:
 
     def execute(self, target_oid: str, target_label: str) -> ConflictForecast:
         return self._reader.forecast_merge(target_oid, target_label)
+
+
+class ForecastCherryPick:
+    def __init__(self, reader: IRepositoryReader) -> None:
+        self._reader = reader
+
+    def execute(self, oid: str) -> ConflictForecast:
+        return self._reader.forecast_cherry_pick(oid)
+
+
+class ForecastRevert:
+    def __init__(self, reader: IRepositoryReader) -> None:
+        self._reader = reader
+
+    def execute(self, oid: str) -> ConflictForecast:
+        return self._reader.forecast_revert(oid)
