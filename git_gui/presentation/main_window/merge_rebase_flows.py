@@ -105,10 +105,7 @@ class MergeRebaseFlowsMixin(ForecastFlowMixin, AskedRepoGuardMixin):
                 return
             # Read last: a background operation, or git run elsewhere, may have moved it.
             if self._position(queries, resolve_target()) != asked_at:
-                self._log_panel.expand()
-                self._log_panel.log_error(
-                    f"{op_name} — skipped: the repository changed while you were deciding."
-                )
+                self._log_skipped(op_name, "the repository changed while you were deciding.")
                 return
             head_before = self.head_before_operation()
             run(commands, req)
