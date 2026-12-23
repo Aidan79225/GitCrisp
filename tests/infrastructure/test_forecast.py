@@ -41,6 +41,8 @@ def test_a_forecast_writes_nothing(clash, tmp_path, monkeypatch):
     before = clash.snapshot()
 
     _merge_forecast(clash)
+    # Picking a root commit makes the forecast store an empty tree.
+    clash.repo.forecast_cherry_pick(clash.oid("main~1"))
 
     assert clash.snapshot() == before
     assert list(scratch.iterdir()) == []
@@ -65,6 +67,53 @@ def test_a_clean_merge_has_no_conflicts(sandbox):
     sandbox.diverge({"a": "base\n"}, {"b": "theirs\n"}, {"c": "ours\n"})
 
     assert not _merge_forecast(sandbox).has_conflicts
+
+
+def test_a_cherry_pick_forecast_matches_the_cherry_pick(clash):
+    oid = clash.oid("topic")
+    forecast = clash.repo.forecast_cherry_pick(oid)
+    clash.repo.cherry_pick(oid)
+
+    assert {f.path for f in forecast.files} == clash.conflicted_paths() == {"a.txt"}
+    assert forecast.files[0].hunks[0].lines[-1][1] == f'>>>>>>> {oid[:7]} "theirs"\n'
+
+
+def test_a_revert_forecast_matches_the_revert(sandbox):
+    sandbox.commit("base", a="one\n")
+    oid = sandbox.commit("second", a="two\n")
+    sandbox.commit("third", a="three\n")
+
+    forecast = sandbox.repo.forecast_revert(oid)
+    sandbox.repo.revert_commit(oid)
+
+    assert {f.path for f in forecast.files} == sandbox.conflicted_paths() == {"a.txt"}
+    assert forecast.files[0].hunks[0].lines[-1][1] == f'>>>>>>> before {oid[:7]} "second"\n'
+
+
+def test_a_merge_commit_is_picked_against_its_first_parent(sandbox):
+    sandbox.diverge({"a": "base\n", "b": "base\n"}, {"a": "side\n"}, {"b": "first\n"})
+    sandbox.git("switch", "-q", "-c", "merged")
+    sandbox.git("merge", "-q", "--no-ff", "topic")
+    oid = sandbox.oid("HEAD")
+    sandbox.git("switch", "-q", "main")
+    sandbox.commit("clash with both", a="here\n", b="here\n")
+
+    forecast = sandbox.repo.forecast_cherry_pick(oid)
+    sandbox.repo.cherry_pick(oid)
+
+    assert {f.path for f in forecast.files} == sandbox.conflicted_paths() == {"a.txt"}
+
+
+def test_picking_a_root_commit_that_adds_an_existing_file_conflicts(sandbox):
+    sandbox.commit("base", a="ours\n")
+    sandbox.git("switch", "-q", "--orphan", "other")
+    oid = sandbox.commit("root", a="theirs\n")
+    sandbox.git("switch", "-q", "main")
+
+    forecast = sandbox.repo.forecast_cherry_pick(oid)
+    sandbox.repo.cherry_pick(oid)
+
+    assert {f.path for f in forecast.files} == sandbox.conflicted_paths() == {"a.txt"}
 
 
 def test_a_file_added_on_both_sides_has_lines_to_show(sandbox):
@@ -186,11 +235,16 @@ def test_marker_like_lines_of_the_file_are_not_taken_for_markers(sandbox, templa
 
 
 @pytest.mark.parametrize("name", ["中文", "\N{ROCKET}"])
-def test_a_name_outside_latin_1_does_not_lose_the_forecast(sandbox, name):
+@pytest.mark.parametrize(
+    "forecast_of",
+    [_merge_forecast, lambda box: box.repo.forecast_cherry_pick(box.oid("topic"))],
+    ids=["merge", "cherry-pick"],
+)
+def test_a_name_outside_latin_1_does_not_lose_the_forecast(sandbox, name, forecast_of):
     sides = [{name: f"{side}\n", "plain": f"{side}\n"} for side in ("base", "theirs", "ours")]
     sandbox.diverge(*sides)
 
-    files = _merge_forecast(sandbox).files
+    files = forecast_of(sandbox).files
 
     assert {f.path for f in files} == {f"{name}.txt", "plain.txt"}
     for file in files:

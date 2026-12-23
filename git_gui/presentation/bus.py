@@ -66,7 +66,9 @@ from git_gui.application.commands import (
 )
 from git_gui.application.queries import (
     FindWorktreeForBranch,
+    ForecastCherryPick,
     ForecastMerge,
+    ForecastRevert,
     GetBlame,
     GetBranches,
     GetCommitDetail,
@@ -141,6 +143,8 @@ class QueryBus:
     find_worktree_for_branch: FindWorktreeForBranch
     remote_default_branches: RemoteDefaultBranches
     forecast_merge: ForecastMerge
+    forecast_cherry_pick: ForecastCherryPick
+    forecast_revert: ForecastRevert
 
     @classmethod
     def from_reader(cls, reader: IRepositoryReader) -> QueryBus:
@@ -180,6 +184,8 @@ class QueryBus:
             find_worktree_for_branch=FindWorktreeForBranch(reader),
             remote_default_branches=RemoteDefaultBranches(reader),
             forecast_merge=ForecastMerge(reader),
+            forecast_cherry_pick=ForecastCherryPick(reader),
+            forecast_revert=ForecastRevert(reader),
         )
 
 

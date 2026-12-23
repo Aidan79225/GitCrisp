@@ -12,7 +12,7 @@ import pygit2
 from pygit2.enums import FileMode
 
 from git_gui.domain.entities import ConflictForecast, ConflictKind, ForecastFile, Hunk
-from git_gui.infrastructure.pygit2._helpers import conflict_hunks
+from git_gui.infrastructure.pygit2._helpers import _empty_tree, conflict_hunks
 from git_gui.infrastructure.pygit2.scratch_repository import scratch_repository
 
 _Side = pygit2.IndexEntry | None
@@ -25,7 +25,7 @@ _NEEDS_ESCAPE = re.compile(rf"^(?=<<<<<<<|=======|>>>>>>>|{_ESCAPE})", re.MULTIL
 
 
 class ForecastOps:
-    """Conflict forecasts for a merge.
+    """Conflict forecasts for merge, cherry-pick and revert.
 
     Mixin: relies on `self._repo` set up by the composite class.
     """
@@ -37,11 +37,40 @@ class ForecastOps:
             index = repo.merge_commits(repo.head.peel(pygit2.Commit), target_oid)
             return _forecast_of(repo, index, _head_label(repo), target_label)
 
+    def forecast_cherry_pick(self, oid: str) -> ConflictForecast:
+        with scratch_repository(self._repo.path) as repo:
+            commit = repo[oid].peel(pygit2.Commit)
+            index = _replay(repo, commit, repo.head.peel(pygit2.Tree))
+            return _forecast_of(repo, index, _head_label(repo), _commit_label(commit))
+
+    def forecast_revert(self, oid: str) -> ConflictForecast:
+        with scratch_repository(self._repo.path) as repo:
+            commit = repo[oid].peel(pygit2.Commit)
+            head_tree = repo.head.peel(pygit2.Tree)
+            index = repo.merge_trees(commit.tree, head_tree, _parent_tree(repo, commit))
+            label = f"before {_commit_label(commit)}"
+            return _forecast_of(repo, index, _head_label(repo), label)
+
+
+def _parent_tree(repo: pygit2.Repository, commit: pygit2.Commit) -> pygit2.Tree:
+    """The first parent's tree, as `-m 1` picks it; empty for a root commit."""
+    return commit.parents[0].tree if commit.parents else _empty_tree(repo)
+
+
+def _replay(repo: pygit2.Repository, commit: pygit2.Commit, onto_tree: pygit2.Tree) -> pygit2.Index:
+    """The index cherry-picking *commit* onto *onto_tree* would produce."""
+    return repo.merge_trees(_parent_tree(repo, commit), onto_tree, commit.tree)
+
 
 def _head_label(repo: pygit2.Repository) -> str:
     if repo.head_is_detached:
         return str(repo.head.target)[:7]
     return repo.head.shorthand
+
+
+def _commit_label(commit: pygit2.Commit) -> str:
+    subject = commit.message.strip().partition("\n")[0]
+    return f'{str(commit.id)[:7]} "{subject}"'
 
 
 def _forecast_of(

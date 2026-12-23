@@ -69,10 +69,12 @@ class IRepositoryReader(Protocol):
     def forecast_merge(self, target_oid: str, target_label: str) -> ConflictForecast:
         """The conflicts merging *target_oid* into HEAD would hit.
 
-        It changes nothing in the repository and may be called off the GUI
-        thread.
+        This and the other forecasts change nothing in the repository and may
+        be called off the GUI thread.
         """
 
+    def forecast_cherry_pick(self, oid: str) -> ConflictForecast: ...
+    def forecast_revert(self, oid: str) -> ConflictForecast: ...
     def get_remote_tags(self, remote: str) -> list[str]:
         """Names of the tags on *remote*.
 
