@@ -165,6 +165,12 @@ Rules that follow:
   commit and its files are still right.
 - With `rebase.rebaseMerges` set, git rebuilds merge commits, which the forecast
   leaves out, so the stop can differ.
+- When both sides moved a checked-out submodule and one commit is a fast-forward
+  of the other, git resolves it for a rebase or cherry-pick, but the forecast
+  expects a stop there.
+- In a partial clone nothing is downloaded for a check, so an operation that needs
+  missing objects goes unchecked. For a rebase this relies on git honouring
+  `GIT_NO_LAZY_FETCH` (seen with 2.54); a git that ignores it may download them.
 
 ## Layers
 
