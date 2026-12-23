@@ -42,6 +42,9 @@ _OPERATION_COMMANDS = (
 
 
 class _Host(CherryPickRevertFlowsMixin, MergeRebaseFlowsMixin, ResetFlowMixin, ReflogFlowMixin):
+    # No thread: these tests are not about the conflict check.
+    _forecast_runner = staticmethod(lambda work: work())
+
     def __init__(self) -> None:
         self._queries = MagicMock()
         self._commands = MagicMock()
@@ -66,11 +69,20 @@ class _AcceptingDialog:
     def __init__(self, *_args, **_kwargs) -> None:
         pass
 
+    def show_checking(self) -> None:
+        pass
+
+    def show_forecast(self, forecast) -> None:
+        pass
+
     def exec(self):
         return QDialog.Accepted
 
     def result_value(self):
         return SimpleNamespace(strategy=MergeStrategy.NO_FF, message="Merge")
+
+    def deleteLater(self) -> None:
+        pass
 
     def result_mode(self):
         return ResetMode.MIXED

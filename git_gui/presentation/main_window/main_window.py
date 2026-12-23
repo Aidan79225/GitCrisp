@@ -77,6 +77,7 @@ class MainWindow(
         *,
         session_factory: Callable[[str], tuple[QueryBus, CommandBus]],
         remote_op_runner: BackgroundRunner = start_daemon_thread,
+        forecast_runner: BackgroundRunner = start_daemon_thread,
     ) -> None:
         super().__init__(parent)
         self._queries = queries
@@ -89,6 +90,7 @@ class MainWindow(
         self._repo_request = _RepoRequest(repo_path) if repo_path else None
         self._session_factory = session_factory
         self._remote_op_runner = remote_op_runner
+        self._forecast_runner = forecast_runner
         self._worktree_paths_by_branch: dict[str, str]
         self._missing_worktree_paths: set[str]
         self._remember_worktrees([])
