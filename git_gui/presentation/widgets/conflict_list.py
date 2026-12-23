@@ -3,22 +3,32 @@
 from __future__ import annotations
 
 import html
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QPushButton,
+    QScrollArea,
+    QScrollBar,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from git_gui.domain.entities import ConflictKind, ForecastFile
 from git_gui.presentation.widgets.diff_block import (
+    MAX_AGGREGATE_FILE_BLOCKS,
     _ElidedLabel,
     make_diff_formats,
     make_muted_label,
     make_syntax_formats,
 )
 from git_gui.presentation.widgets.hunk_view import add_hunk_view
+from git_gui.presentation.widgets.shared_hscroll import SharedHScroll
 
 _WHY_NO_LINES = {
-    ConflictKind.DELETED_AND_CHANGED: "deleted on one side, changed on the other",
+    ConflictKind.DELETED_AND_CHANGED: "deleted or renamed on one side, changed on the other",
     ConflictKind.BINARY: "binary file changed on both sides",
     ConflictKind.SUBMODULE: "submodule changed on both sides",
     ConflictKind.OTHER: "cannot be merged automatically",
@@ -46,13 +56,16 @@ class _PathLabel(_ElidedLabel):
 class _FileRow(QWidget):
     """One file's path and summary, and its clashes once Show is pressed."""
 
-    def __init__(self, file: ForecastFile, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(self, file: ForecastFile, on_toggled: Callable[[], None]) -> None:
+        super().__init__()
         self._file = file
+        self._on_toggled = on_toggled
         self._lines: QWidget | None = None
 
         path = _PathLabel(file.path, Qt.ElideMiddle)
         path.setTextFormat(Qt.PlainText)
+        # The label would give up all of its width to the summary.
+        path.setMinimumWidth(80)
         summary = make_muted_label(conflict_summary(file))
         # Wrapped, it would give its width to a long path and stack its words.
         summary.setWordWrap(False)
@@ -64,6 +77,8 @@ class _FileRow(QWidget):
         if file.kind is ConflictKind.CONTENT:
             self._button = QPushButton("Show")
             self._button.setAccessibleName(f"Show conflicts in {file.path}")
+            # Enter in a dialog is for its own buttons.
+            self._button.setAutoDefault(False)
             self._button.clicked.connect(self._toggle)
             header.addWidget(self._button)
 
@@ -78,7 +93,10 @@ class _FileRow(QWidget):
             self._lines = self._build_lines()
             self.layout().addWidget(self._lines)
         self._lines.setVisible(showing)
-        self._button.setText("Hide" if showing else "Show")
+        verb = "Hide" if showing else "Show"
+        self._button.setText(verb)
+        self._button.setAccessibleName(f"{verb} conflicts in {self._file.path}")
+        self._on_toggled()
 
     def _build_lines(self) -> QWidget:
         lines = QWidget()
@@ -94,16 +112,36 @@ class _FileRow(QWidget):
         return lines
 
 
-class ConflictList(QScrollArea):
+class ConflictList(QWidget):
     """A scrolling list of the files expected to conflict."""
 
     def __init__(self, files: Sequence[ForecastFile], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWidgetResizable(True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         rows = QWidget()
-        layout = QVBoxLayout(rows)
-        layout.setSpacing(8)
-        for file in files:
-            layout.addWidget(_FileRow(file))
-        layout.addStretch()
-        self.setWidget(rows)
+        self._hscroll = QScrollBar()
+        self._hscroll_sync = SharedHScroll(self._hscroll, rows, self)
+
+        rows_layout = QVBoxLayout(rows)
+        rows_layout.setSpacing(8)
+        for file in files[:MAX_AGGREGATE_FILE_BLOCKS]:
+            rows_layout.addWidget(_FileRow(file, self._hscroll_sync.refresh_later))
+        hidden = len(files) - MAX_AGGREGATE_FILE_BLOCKS
+        if hidden > 0:
+            rows_layout.addWidget(
+                make_muted_label(f"+ {hidden} more file{'s' if hidden != 1 else ''} not shown")
+            )
+        rows_layout.addStretch()
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(rows)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(scroll)
+        layout.addWidget(self._hscroll)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # Later: the hunk editors have not taken their new widths yet.
+        self._hscroll_sync.refresh_later()
